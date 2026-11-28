@@ -1,0 +1,15 @@
+# Round 13 code review
+
+Base: `8fb129dd16bcf1da7690a42ca775c3e6078aa690`.
+
+- A successfully probed/decoded VIDEO may produce zero ASR/OCR spans. The parser no longer fabricates text or rejects otherwise valid pixels. Empty PDF/subtitle publication remains rejected.
+- Empty-video indexing records the scoped namespace, skips embedding weights and remote vector publication, and returns the explicit `visual-only` backend. The control plane requires VIDEO, an explicit boolean flag, that backend and an empty list together. Existing lease/generation/source locks still precede publication; incomplete or cancelled work cannot become READY.
+- Coverage offers zero-text visual inspection only for an actual matching namespace, owner/course/revision/index key. Nonempty evidence retains its prior coverage shape. Unauthorized or unpublished scopes produce no coverage and no query embedding.
+- Cached text vectors are now looked up before loading embedding weights. Missing vectors still initialize the model inside the existing lock. A restarted-repository regression verifies cache reuse without a model reload.
+- Text-note generation with no text remains unsupported and reports `NO_ANALYSIS_EVIDENCE` clearly, with zero provider calls. Targeted visual ASK remains available. This change does not implement full-video automatic visual summaries.
+- The ASR script is a diagnostic, not a new production mode. Each method uses an isolated process and fixed input hashes; references stay out of inference. Windowed caption scoring excludes unannotated intro/outro audio. Windows venv-launcher descendants are included in RSS sampling and resource-limit termination; actual own-process-tree termination was verified.
+- The first ASR trial's invalid launcher-only memory measurement and full-audio/reference mismatch are retained and labelled. The corrected trial has an exact executed harness snapshot. Later teardown hardening affects only the untriggered limit path, not the recorded inference methods. No low-quality batched setting was enabled and no dependency was upgraded.
+
+Validation: Python128/Ruff; control Java36 passed/36 conditional skips; web7/build. Actual FFprobe/FFmpeg/OCR before/after reproduces the old pure-pixel failure and successful zero-span parsing. Real S3 upload, worker, MySQL publication and zero-text notes boundary passed; two real pixel ASK tasks observed two frames and published one source-verified visual citation. One prior text ASK produced two source-checked excerpts. Six actual provider calls; conservative budget199.14571/300CNY. Image-imported source, packaged and running control JAR hashes match. EventFulfill source unchanged; no new sustained ticketing/MQ claims.
+
+No blocking finding remains for this limited change. Open work includes robust visual recognition/selection, quality-preserving ASR/OCR acceleration, full visual-summary scope, sustained ticketing/SSE loads and cache/orphan reconciliation. Local commit only; runtime/configuration/media/credentials excluded; no remote push.

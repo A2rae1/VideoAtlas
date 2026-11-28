@@ -1,0 +1,1 @@
+{"id":"quiz","modes":["QUIZ"],"steps":["map_all_sources","retrieve","answer","verify"],"tools":["search_evidence","read_evidence","list_sections"],"questions":"two_to_four","instructions":"根据已读资料创建2到4道可回答的自测题，每题给简短参考解析。覆盖关键概念、流程和错误判断，不考资料没有提供的具体参数或虚构业务细节。questions字段必须提供题目和解析，answer概括这组题的学习目标与依据。"}

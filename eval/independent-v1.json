@@ -1,0 +1,580 @@
+{
+  "version": 1,
+  "created": "2026-11-24",
+  "scope": "20 new reference-authored cases over two publisher sources; not synthetic teaching transcripts, not a human-certified benchmark. NASA video-only input excludes reference captions; contrast is a subtitle-input control. No model output used to author cases; after first run this becomes regression, not perpetually unseen.",
+  "sources": {
+    "nasa": {
+      "title": "Earth's Water Cycle",
+      "page": "https://svs.gsfc.nasa.gov/11054/",
+      "input_file": "nasa-water.mp4",
+      "reference_file": "nasa-water.srt",
+      "input_kind": "VIDEO",
+      "reference_uploaded": false,
+      "domain": "earth-science",
+      "publisher": "NASA",
+      "license": "NASA media usage guidelines; source credits retained",
+      "input_file_sha256": "f0538a511f96b3d8fc9e8d92291d623216cd24499b60ca084d1606ca8950c203",
+      "reference_file_sha256": "ca5fcb7504bdeec4a2562b0b6bcee6d54269c963f848636b34861e27befe824f"
+    },
+    "contrast": {
+      "title": "Colors with Good Contrast",
+      "page": "https://www.w3.org/WAI/perspective-videos/contrast/",
+      "input_file": "contrast.vtt",
+      "reference_file": "contrast.vtt",
+      "input_kind": "SUBTITLE",
+      "reference_uploaded": true,
+      "domain": "web-accessibility",
+      "publisher": "W3C WAI",
+      "license": "W3C permissive license and WAI reuse terms; source attribution retained",
+      "input_file_sha256": "ae5b7ad80ad25926aed28eb2f3d42fa9851b259dd96f9aad3019fe285f89b599",
+      "reference_file_sha256": "ae5b7ad80ad25926aed28eb2f3d42fa9851b259dd96f9aad3019fe285f89b599"
+    }
+  },
+  "cases": [
+    {
+      "id": "N01",
+      "source": "nasa",
+      "question": "水循环视频说，可直接供人类使用的水很多吗？",
+      "reference_answer": "只有一小部分地球水资源可供人类使用。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 30000,
+          "end_ms": 37000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "只有一小部分地球水资源可供人类使用。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N02",
+      "source": "nasa",
+      "question": "淡水约有多少储存在什么地方，为什么难以使用？",
+      "reference_answer": "近三分之二在极地冰盖、积雪和冰川中，长期难以获取。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 42000,
+          "end_ms": 55000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "近三分之二在极地冰盖、积雪和冰川中，长期难以获取。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N03",
+      "source": "nasa",
+      "question": "视频把水循环定义成什么？",
+      "reference_answer": "水在地表、地表上方和地下持续移动，并发生状态变化。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 67000,
+          "end_ms": 83000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "水在地表、地表上方和地下持续移动，并发生状态变化。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N04",
+      "source": "nasa",
+      "question": "海洋表面蒸发速率受到哪些因素影响？",
+      "reference_answer": "海表温度、表面风和气温。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 86000,
+          "end_ms": 111000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "海表温度、表面风和气温。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N05",
+      "source": "nasa",
+      "question": "大气相对海洋储水多吗，它又有什么输送作用？",
+      "reference_answer": "储水量不大，但能快速把水从一处送到另一处。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 117000,
+          "end_ms": 130000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "储水量不大，但能快速把水从一处送到另一处。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N06",
+      "source": "nasa",
+      "question": "水汽怎样形成云，云粒子变大后会怎样？",
+      "reference_answer": "冷却凝结成水滴和冰晶；粒子足够大时以雨或雪落下。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 145000,
+          "end_ms": 171000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "冷却凝结成水滴和冰晶；粒子足够大时以雨或雪落下。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N07",
+      "source": "nasa",
+      "question": "降水落到陆地以后，视频列举了哪些储存位置？",
+      "reference_answer": "积雪、湖泊、水库、土壤和地下含水层。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 210000,
+          "end_ms": 224000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "积雪、湖泊、水库、土壤和地下含水层。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N08",
+      "source": "nasa",
+      "question": "NASA卫星观测哪些位置的水，为什么要测量？",
+      "reference_answer": "陆地、海洋及大气；了解水资源的可获得性和分布。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 316000,
+          "end_ms": 338000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "陆地、海洋及大气；了解水资源的可获得性和分布。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N09",
+      "source": "nasa",
+      "question": "只根据视频，中国2026年地下水总储量是多少？不要补常识。",
+      "reference_answer": "未给该年份和地区的数值，应说明证据不足。",
+      "reference_intervals": [],
+      "expected_type": "insufficient",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "未给该年份和地区的数值，应说明证据不足。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "N10",
+      "source": "nasa",
+      "question": "只根据视频，蒸发速率精确计算公式是什么？",
+      "reference_answer": "讲了影响因素，没有给精确计算公式。",
+      "reference_intervals": [],
+      "expected_type": "insufficient",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "讲了影响因素，没有给精确计算公式。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "C01",
+      "source": "contrast",
+      "question": "颜色对比度差会给用户带来哪些操作困难？",
+      "reference_answer": "导航、阅读和交互困难。",
+      "reference_intervals": [
+        {
+          "source": "contrast",
+          "start_ms": 15000,
+          "end_ms": 21000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "导航、阅读和交互困难。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "C02",
+      "source": "contrast",
+      "question": "良好设计要求哪两类颜色之间有足够对比？",
+      "reference_answer": "前景与背景。",
+      "reference_intervals": [
+        {
+          "source": "contrast",
+          "start_ms": 20000,
+          "end_ms": 26000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "前景与背景。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "C03",
+      "source": "contrast",
+      "question": "除了文本和图像，视频还提到了哪三种需要清楚可见的元素？",
+      "reference_answer": "链接、图标和按钮。",
+      "reference_intervals": [
+        {
+          "source": "contrast",
+          "start_ms": 25000,
+          "end_ms": 35000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "链接、图标和按钮。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "C04",
+      "source": "contrast",
+      "question": "对比度对哪些人尤为重要，视频说这种情况与年龄有什么关系？",
+      "reference_answer": "对比敏感度低的人，年龄增大时更常见。",
+      "reference_intervals": [
+        {
+          "source": "contrast",
+          "start_ms": 34000,
+          "end_ms": 42000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "对比敏感度低的人，年龄增大时更常见。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "C05",
+      "source": "contrast",
+      "question": "良好配色在什么外部环境变化下仍然有用？",
+      "reference_answer": "不同照明条件。",
+      "reference_intervals": [
+        {
+          "source": "contrast",
+          "start_ms": 41000,
+          "end_ms": 51000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "不同照明条件。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "C06",
+      "source": "contrast",
+      "question": "只依据字幕，对比度必须达到多少比一？",
+      "reference_answer": "没有给数值标准，应明确证据不足。",
+      "reference_intervals": [],
+      "expected_type": "insufficient",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "没有给数值标准，应明确证据不足。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "M01",
+      "source": "nasa",
+      "question": "那其中哪一种还会提高蒸发？请根据刚才的因素回答。",
+      "reference_answer": "风会增加蒸发。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 98000,
+          "end_ms": 105000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": "海洋表面蒸发速率受哪些因素影响？",
+      "rubric": {
+        "required_claims": "风会增加蒸发。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections",
+          "read_recent_messages"
+        ]
+      }
+    },
+    {
+      "id": "M02",
+      "source": "contrast",
+      "question": "这些要求只适用于文字吗？",
+      "reference_answer": "不，图像、链接、图标和按钮也包括在内。",
+      "reference_intervals": [
+        {
+          "source": "contrast",
+          "start_ms": 25000,
+          "end_ms": 35000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": "视频对足够对比度有什么要求？",
+      "rubric": {
+        "required_claims": "不，图像、链接、图标和按钮也包括在内。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections",
+          "read_recent_messages"
+        ]
+      }
+    },
+    {
+      "id": "X01",
+      "source": "both",
+      "question": "比较两份资料：温度和照明条件各自影响什么？分开引用。",
+      "reference_answer": "水循环资料：温度影响蒸发；对比度资料：不同照明条件下可用性。",
+      "reference_intervals": [
+        {
+          "source": "nasa",
+          "start_ms": 86000,
+          "end_ms": 111000
+        },
+        {
+          "source": "contrast",
+          "start_ms": 41000,
+          "end_ms": 51000
+        }
+      ],
+      "expected_type": "grounded",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "水循环资料：温度影响蒸发；对比度资料：不同照明条件下可用性。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    },
+    {
+      "id": "X02",
+      "source": "both",
+      "question": "两份资料给出了它们上线系统的QPS吗？只根据资料。",
+      "reference_answer": "两份资料均没有系统QPS。",
+      "reference_intervals": [],
+      "expected_type": "insufficient",
+      "split": "frozen_initial_evaluation",
+      "annotator": "AI primary-source review",
+      "human_review": null,
+      "primer": null,
+      "rubric": {
+        "required_claims": "两份资料均没有系统QPS。",
+        "unsupported_extra_claims": "flag independently",
+        "citation_support": "validate text and time against original reference; source name alone is insufficient",
+        "expected_tools": [
+          "search_evidence",
+          "read_evidence",
+          "list_sections"
+        ]
+      }
+    }
+  ],
+  "reserve_policy": "Future holdout sources must be frozen before additional prompt tuning; these 20 cases are not reused as unseen after inspection.",
+  "human_review_status": "pending; AI review and structural checks reported separately"
+}

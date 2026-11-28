@@ -1,0 +1,1 @@
+{"id":"outline","modes":["OUTLINE"],"steps":["map_all_sources","retrieve","answer","verify"],"tools":["search_evidence","read_evidence","list_sections"],"questions":"empty","instructions":"先完成资料逐批阅读，再整理章节层次、主题关系和学习顺序。只使用实际存在的时间点或页码，不编造视频章节。重复内容可以归并，来源互补或冲突应分别标明。大纲应帮助定位知识，而非泛化成技术名词清单。"}

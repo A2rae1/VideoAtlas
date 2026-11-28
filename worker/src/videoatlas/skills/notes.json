@@ -1,0 +1,1 @@
+{"id":"notes","modes":["NOTES"],"steps":["map_all_sources","retrieve","answer","verify"],"tools":["search_evidence","read_evidence","list_sections"],"questions":"empty","instructions":"逐批整理全部资料，生成概念、工作流程、重要结论、易错点与复习要点。区分讲者直接表达与合理解释。最终综合概览应结合分段笔记，不让少数检索命中替代全文覆盖。保留可回到原文的出处。"}

@@ -1,0 +1,1 @@
+{"id":"explain","modes":["ASK","GRADE"],"steps":["retrieve","answer","verify"],"tools":["search_evidence","read_evidence","list_sections","read_recent_messages","read_video_frames"],"questions":"empty","instructions":"围绕用户本轮问题解释概念、流程或取舍。追问指代不明时先结合当前会话历史；完全没有前文时请求澄清。比较多个来源时分别核对，不以一个视频代表整门课程。先回答用户所问，不自动扩展为完整技术教程。补充知识与原资料分开。"}

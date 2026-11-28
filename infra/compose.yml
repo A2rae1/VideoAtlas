@@ -1,0 +1,115 @@
+name: videoatlas
+services:
+  mysql:
+    image: mysql:8.4.9
+    environment:
+      MYSQL_ROOT_PASSWORD: ${ATLAS_DB_ROOT_PASSWORD:?Run init}
+      MYSQL_DATABASE: videoatlas
+      MYSQL_USER: videoatlas
+      MYSQL_PASSWORD: ${ATLAS_DB_PASSWORD:?Run init}
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports: ["127.0.0.1:13408:3306"]
+    volumes: ["mysql:/var/lib/mysql"]
+    mem_limit: 640m
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h 127.0.0.1 --silent"]
+      interval: 5s
+      retries: 40
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction", "--appendonly", "yes"]
+    ports: ["127.0.0.1:16381:6379"]
+    volumes: ["redis:/data"]
+    mem_limit: 128m
+  namesrv:
+    image: apache/rocketmq:5.3.2
+    command: sh mqnamesrv
+    environment: {JAVA_OPT_EXT: "-Xms96m -Xmx128m -Xmn32m"}
+    ports: ["127.0.0.1:19878:9876"]
+    mem_limit: 256m
+  broker-init:
+    image: apache/rocketmq:5.3.2
+    user: "0:0"
+    command: ["sh", "-c", "mkdir -p /home/rocketmq/store/config && chown -R rocketmq:rocketmq /home/rocketmq/store"]
+    volumes: ["mq:/home/rocketmq/store"]
+    mem_limit: 64m
+  broker:
+    image: apache/rocketmq:5.3.2
+    command: sh mqbroker -n namesrv:9876 -c /home/rocketmq/broker.conf
+    environment: {JAVA_OPT_EXT: "-Xms128m -Xmx192m -Xmn48m -XX:MaxDirectMemorySize=64m"}
+    volumes: ["./broker.conf:/home/rocketmq/broker.conf:ro", "mq:/home/rocketmq/store"]
+    ports: ["127.0.0.1:22911:22911", "127.0.0.1:22909:22909", "127.0.0.1:22912:22912"]
+    depends_on:
+      namesrv: {condition: service_started}
+      broker-init: {condition: service_completed_successfully}
+    mem_limit: 448m
+  objects:
+    image: rustfs/rustfs:1.0.4
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: ${ATLAS_S3_ACCESS}
+      RUSTFS_SECRET_KEY: ${ATLAS_S3_SECRET:?Run init}
+      RUSTFS_ADDRESS: :9000
+      RUSTFS_CONSOLE_ENABLE: "false"
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+    ports: ["127.0.0.1:19020:9000"]
+    volumes: ["objects:/data"]
+    mem_limit: 320m
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    ports: ["127.0.0.1:16335:6333"]
+    volumes: ["vectors:/qdrant/storage"]
+    mem_limit: 256m
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.24
+    profiles: [search]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ingest.geoip.downloader.enabled: "false"
+      node.store.allow_mmap: "false"
+      ES_JAVA_OPTS: "-Xms256m -Xmx256m"
+    ports: ["127.0.0.1:19420:9200"]
+    volumes: ["search:/usr/share/elasticsearch/data"]
+    mem_limit: 1024m
+  pushgateway:
+    image: prom/pushgateway:v1.11.4
+    profiles: [observability]
+    ports: ["127.0.0.1:19091:9091"]
+    mem_limit: 64m
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    profiles: [observability]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=24h"]
+    ports: ["127.0.0.1:19090:9090"]
+    volumes: ["./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "prometheus:/prometheus"]
+    depends_on: [pushgateway]
+    mem_limit: 128m
+  grafana:
+    image: grafana/grafana:13.3.0
+    profiles: [observability]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SERVER_HTTP_ADDR: "0.0.0.0"
+      GF_UNIFIED_ALERTING_ENABLED: "false"
+      GF_SECURITY_ADMIN_PASSWORD: ${ATLAS_GRAFANA_PASSWORD:?Run init}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    ports: ["127.0.0.1:19300:3000"]
+    volumes: ["./observability/provisioning:/etc/grafana/provisioning:ro", "./observability/dashboards:/var/lib/grafana/dashboards:ro", "grafana:/var/lib/grafana"]
+    depends_on: [prometheus]
+    mem_limit: 384m
+volumes:
+  mysql:
+  redis:
+  mq:
+  objects:
+  vectors:
+  prometheus:
+  grafana:
+  search:
+

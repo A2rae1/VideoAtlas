@@ -1,0 +1,1 @@
+{"id":"review","modes":["REVIEW"],"steps":["map_all_sources","retrieve","answer","verify"],"tools":["search_evidence","read_evidence","list_sections"],"questions":"empty","instructions":"区分讲者观点、直接证据、必要推论和仍需验证的问题。审查资料内部是否自洽、结论是否超出其条件，不把未展开的内容直接断言为错误。使用通用知识作补充判断时放入supplementary并标注非原文。不要编造外部研究或来源。"}

@@ -1,0 +1,55 @@
+services:
+  broker:
+    # Container clients need the broker's container address, rather than host loopback.
+    command:
+      - sh
+      - -c
+      - 'sed "/^brokerIP1=/d" /home/rocketmq/broker.conf > /tmp/atlas-broker.conf; printf "\nbrokerIP1=%s\n" "$$(hostname -i | cut -d" " -f1)" >> /tmp/atlas-broker.conf; exec sh mqbroker -n namesrv:9876 -c /tmp/atlas-broker.conf'
+  control:
+    image: videoatlas/control:local
+    build: {context: .., dockerfile: control/Dockerfile}
+    env_file: ../.env
+    environment:
+      ATLAS_BIND: 0.0.0.0
+      ATLAS_PORT: "8096"
+      ATLAS_DATA: /data/control
+      ATLAS_DB_URL: jdbc:mysql://mysql:3306/videoatlas?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true
+      ATLAS_DB_USER: videoatlas
+      ATLAS_STORAGE: s3
+      ATLAS_S3_ENDPOINT: http://objects:9000
+      ATLAS_QUEUE: rocketmq
+      ATLAS_MQ_NAMESRV: namesrv:9876
+      ATLAS_REDIS_ENABLED: "true"
+      ATLAS_REDIS_HOST: redis
+      ATLAS_REDIS_PORT: "6379"
+      ATLAS_WORKER: http://worker:8097
+    ports: ["127.0.0.1:${ATLAS_PORT:-8096}:8096"]
+    volumes: ["../.local/control:/data/control"]
+    depends_on:
+      mysql: {condition: service_healthy}
+      broker: {condition: service_started}
+      redis: {condition: service_started}
+      objects: {condition: service_started}
+    mem_limit: 640m
+  worker:
+    image: videoatlas/worker:local
+    build: {context: .., dockerfile: worker/Dockerfile}
+    env_file: ../.env
+    environment:
+      ATLAS_WORKER_DATA: /data/worker
+      ASR_DEVICE: cpu
+      ASR_CUDA_LIBRARIES: ""
+      OCR_DEVICE: cpu
+      OCR_DML_RUNTIME: ""
+      ATLAS_LOCAL_OBJECT_ROOT: /data/control/objects
+      FFMPEG: ffmpeg
+      FFPROBE: ffprobe
+      ATLAS_CONTROL_URL: http://control:8096
+      ATLAS_S3_ENDPOINT: http://objects:9000
+      ATLAS_STORAGE: s3
+      QDRANT_URL: http://qdrant:6333
+      ELASTICSEARCH_URL: ""
+    ports: ["127.0.0.1:${ATLAS_WORKER_PORT:-8097}:8097"]
+    volumes: ["../.local/worker:/data/worker"]
+    depends_on: [control, qdrant]
+    mem_limit: 2048m

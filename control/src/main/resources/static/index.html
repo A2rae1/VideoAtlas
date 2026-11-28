@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>VideoAtlas · 视频学习工作台</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div id="notice" role="status" hidden></div>
+    <section id="auth" class="auth-shell">
+      <div class="intro">
+        <div class="brand">◈ VideoAtlas</div>
+        <h1>让视频成为<br />随时能问的知识。</h1>
+        <p>整理课程与分享，提取重要观点，<br />带着原文依据继续探索。</p>
+        <div class="intro-chips">
+          <span>视频与课件</span><span>学习笔记</span
+          ><span>有据可查的问答</span>
+        </div>
+      </div>
+      <form id="auth-form" class="auth-card">
+        <span class="eyebrow">你的学习空间</span>
+        <h2 id="auth-title">欢迎回来</h2>
+        <label
+          >邮箱<input
+            id="email"
+            type="email"
+            autocomplete="username"
+            required
+            placeholder="you@example.com" /></label
+        ><label
+          >密码<input
+            id="password"
+            type="password"
+            autocomplete="current-password"
+            required
+            minlength="8" /></label
+        ><button id="auth-submit" type="submit" class="primary">登录</button
+        ><button id="auth-switch" type="button" class="text-button">
+          还没有账号？注册
+        </button>
+        <p id="auth-error" class="error" role="alert"></p>
+      </form>
+    </section>
+    <div id="workspace" hidden>
+      <header>
+        <a class="brand" href="/">◈ VideoAtlas</a
+        ><span class="header-sub">视频学习工作台</span
+        ><span id="budget" class="budget"></span><span id="user-name"></span
+        ><button id="logout" class="subtle">退出</button>
+      </header>
+      <div class="layout">
+        <aside>
+          <div class="aside-top">
+            <h3>课程资料库</h3>
+            <button id="add-course" class="icon-button" aria-label="新建课程">
+              ＋
+            </button>
+          </div>
+          <nav id="course-list"></nav>
+          <div class="aside-foot">
+            把知识整理下来，<br />让每次学习都有迹可循。
+          </div>
+        </aside>
+        <main>
+          <div class="course-heading">
+            <div>
+              <span class="eyebrow">LEARNING SPACE</span>
+              <h1 id="course-title">开始一段新的学习</h1>
+              <p id="course-subtitle">新建课程，上传视频或课件。</p>
+            </div>
+            <button id="upload-button" class="primary" hidden>
+              ＋ 上传资料</button
+            ><input
+              id="file-input"
+              type="file"
+              hidden
+              accept="video/*,.pdf,.srt,.vtt"
+            />
+          </div>
+          <div id="upload-progress" class="upload-progress" hidden>
+            <span id="upload-label"></span
+            ><progress id="upload-bar" max="100" value="0"></progress
+            ><button id="upload-resume" class="subtle" hidden>继续上传</button>
+          </div>
+          <div id="empty" class="empty">
+            <span class="empty-icon">◈</span>
+            <h2>从一个视频开始</h2>
+            <p>
+              将相关视频和课件放在同一门课程，<br />生成学习资料，或向它们提问。
+            </p>
+            <button id="empty-create" class="primary">新建课程</button>
+          </div>
+          <div id="course-content" hidden>
+            <div class="tabs">
+              <button data-tab="assets" class="active">资料</button
+              ><button data-tab="notes">学习资料</button
+              ><button data-tab="chat">学习答疑</button
+              ><button data-tab="jobs">任务进度</button>
+            </div>
+            <section id="tab-assets" class="tab-pane">
+              <div id="asset-list" class="asset-grid"></div>
+              <div id="viewer" class="viewer" hidden>
+                <div class="row">
+                  <h3 id="viewer-title"></h3>
+                  <button id="viewer-close" class="subtle">关闭</button>
+                </div>
+                <video id="video" controls preload="metadata" hidden></video
+                ><iframe id="pdf-viewer" title="课件预览" hidden></iframe>
+                <div id="spans" class="transcript-list"></div>
+              </div>
+            </section>
+            <section id="tab-notes" class="tab-pane" hidden>
+              <div class="panel">
+                <h3>生成学习资料</h3>
+                <div class="form-row">
+                  <select id="analysis-scope">
+                    <option value="">整门课程</option></select
+                  ><select id="analysis-mode">
+                    <option value="NOTES">学习笔记</option>
+                    <option value="OUTLINE">知识大纲</option>
+                    <option value="QUIZ">自测题</option>
+                    <option value="REVIEW">观点审查</option>
+                  </select>
+                </div>
+                <textarea
+                  id="analysis-goal"
+                  rows="2"
+                  placeholder="这次希望重点理解什么？例如：梳理缓存一致性的方案与取舍"
+                ></textarea
+                ><button id="analyze" class="primary">开始整理</button>
+              </div>
+              <div id="artifact-list"></div>
+            </section>
+            <section id="tab-chat" class="tab-pane" hidden>
+              <div class="chat-toolbar">
+                <select id="chat-select">
+                  <option value="">选择已有会话</option></select
+                ><button id="new-chat" class="subtle">＋ 新会话</button
+                ><select id="chat-scope">
+                  <option value="">整门课程</option>
+                </select>
+              </div>
+              <div id="messages" class="messages">
+                <div class="chat-empty">
+                  向课程提问，回答会给出视频时间点或课件页码。
+                </div>
+              </div>
+              <div id="chat-draft" class="draft" hidden>
+                <span class="eyebrow">正在整理回答 · 引用核对后保存</span>
+                <div></div>
+              </div>
+              <form id="ask-form" class="ask-form">
+                <textarea
+                  id="question"
+                  rows="2"
+                  required
+                  placeholder="哪里没有理解？也可以比较不同视频中的观点。"
+                ></textarea
+                ><button id="ask" class="primary" type="submit">发送 ↑</button>
+              </form>
+            </section>
+            <section id="tab-jobs" class="tab-pane" hidden>
+              <div id="job-list"></div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+    <dialog id="text-dialog">
+      <form method="dialog">
+        <h3 id="dialog-title"></h3>
+        <textarea
+          id="dialog-value"
+          required
+          maxlength="160"
+          rows="2"
+        ></textarea>
+        <div class="dialog-actions">
+          <button value="cancel" class="subtle" formnovalidate>取消</button
+          ><button value="ok" class="primary">确定</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

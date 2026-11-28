@@ -1,0 +1,11 @@
+.env
+.local
+.git
+.playwright-cli
+**/__pycache__
+**/.venv
+**/node_modules
+**/.pytest_cache
+**/.ruff_cache
+control/target/*
+!control/target/videoatlas-control-0.1.0.jar

@@ -1,0 +1,380 @@
+{
+  "scope": "32 authored teaching spans / 30 queries; synthetic regression, not real user traffic or broad-domain benchmark",
+  "documents": [
+    {
+      "asset": "cache",
+      "id": "c1",
+      "text": "Cache Aside 查询先读缓存，未命中读 MySQL，再写缓存并设置 TTL。"
+    },
+    {
+      "asset": "cache",
+      "id": "c2",
+      "text": "业务更新先提交数据库事务，再删除缓存；删除失败通过 Outbox 补偿重试。"
+    },
+    {
+      "asset": "cache",
+      "id": "c3",
+      "text": "缓存空值使用较短 TTL，阻止不存在的业务编号反复访问数据库。"
+    },
+    {
+      "asset": "cache",
+      "id": "c4",
+      "text": "热点缓存失效用互斥重建限制回源，同一 key 只有一个重建者。"
+    },
+    {
+      "asset": "cache",
+      "id": "c5",
+      "text": "缓存过期时间叠加随机抖动，避免大量 key 同时过期导致雪崩。"
+    },
+    {
+      "asset": "cache",
+      "id": "c6",
+      "text": "Redis maxmemory-policy=noeviction 时内存满后拒绝写入，不会自动逐出旧键。"
+    },
+    {
+      "asset": "cache",
+      "id": "c7",
+      "text": "单实例限流使用 Redis Lua 原子执行 INCR 和 EXPIRE，避免计数器没有过期时间。"
+    },
+    {
+      "asset": "cache",
+      "id": "c8",
+      "text": "分布式锁 lease 到期不代表旧持有者停止，提交结果还要校验 fencing generation。"
+    },
+    {
+      "asset": "mq",
+      "id": "m1",
+      "text": "Producer 投递超时不能认定消息一定未发送，必须允许后续重复投递。"
+    },
+    {
+      "asset": "mq",
+      "id": "m2",
+      "text": "Consumer 用业务唯一键与唯一索引幂等，重复消息不重复发送通知。"
+    },
+    {
+      "asset": "mq",
+      "id": "m3",
+      "text": "Outbox 把业务记录和待发送事件写入同一 MySQL 事务；扫描器重试发送。"
+    },
+    {
+      "asset": "mq",
+      "id": "m4",
+      "text": "死信队列保存超过重试上限的消息，排查后显式重放而非无限自动重试。"
+    },
+    {
+      "asset": "mq",
+      "id": "m5",
+      "text": "延迟提醒必须再次读取当前状态，已经取消的工单不能继续通知。"
+    },
+    {
+      "asset": "mq",
+      "id": "m6",
+      "text": "消费积压排查消费者处理耗时、并发度和下游容量，不只盲目增加线程。"
+    },
+    {
+      "asset": "mq",
+      "id": "m7",
+      "text": "RocketMQ Message Queue 是主题内部的消息分区，同一队列按序消费。"
+    },
+    {
+      "asset": "mq",
+      "id": "m8",
+      "text": "重复业务请求由 Idempotency-Key 和请求指纹共同约束，不同参数重用同一键返回409。"
+    },
+    {
+      "asset": "db",
+      "id": "d1",
+      "text": "转账扣款和入账属于同一事务，入账失败时回滚扣款。"
+    },
+    {
+      "asset": "db",
+      "id": "d2",
+      "text": "MySQL 联合索引遵循最左前缀，EXPLAIN 用于查看是否命中索引及扫描估计。"
+    },
+    {
+      "asset": "db",
+      "id": "d3",
+      "text": "MVCC 依靠 Read View 和版本链提供一致性读，当前读则读取并锁定最新版本。"
+    },
+    {
+      "asset": "db",
+      "id": "d4",
+      "text": "乐观锁使用 UPDATE ticket SET version=version+1 WHERE id=? AND version=?，影响行数必须为1。"
+    },
+    {
+      "asset": "db",
+      "id": "d5",
+      "text": "SELECT FOR UPDATE 应在短事务内使用，文件合并和第三方 HTTP 调用放在事务外。"
+    },
+    {
+      "asset": "db",
+      "id": "d6",
+      "text": "死锁由数据库回滚一个事务解除，应用应有限重试并统一资源加锁顺序。"
+    },
+    {
+      "asset": "db",
+      "id": "d7",
+      "text": "InnoDB 默认隔离级别 REPEATABLE READ，不等于串行化执行全部事务。"
+    },
+    {
+      "asset": "db",
+      "id": "d8",
+      "text": "数据库连接池有上限，慢 SQL 或长事务会占满连接导致等待超时。"
+    },
+    {
+      "asset": "media",
+      "id": "v1",
+      "text": "上传分片的大小是5MiB，逐片核验 SHA-256，服务端以已确认的分片清单恢复上传。"
+    },
+    {
+      "asset": "media",
+      "id": "v2",
+      "text": "支持 HTTP Range 断点读取视频；越界范围返回416，合法局部读取返回206。"
+    },
+    {
+      "asset": "media",
+      "id": "v3",
+      "text": "媒体解码只允许本地 file 与 pipe 协议，拒绝通过 HLS 播放列表访问外部 HTTP。"
+    },
+    {
+      "asset": "media",
+      "id": "v4",
+      "text": "语音识别 ASR 和画面 OCR 保留独立片段及时间坐标，检索回答返回原始连续引文。"
+    },
+    {
+      "asset": "media",
+      "id": "v5",
+      "text": "人工修订增加资料 revision，索引采用任务 generation 的独立 namespace 后原子发布。"
+    },
+    {
+      "asset": "media",
+      "id": "v6",
+      "text": "检索必须在 Top-K 之前过滤 owner、course、asset、revision 与 index_key，防止其他用户结果挤占。"
+    },
+    {
+      "asset": "media",
+      "id": "v7",
+      "text": "模型超时但可能已收到请求时不能退款为 NOT_SENT；费用预留保守保留等待核对。"
+    },
+    {
+      "asset": "media",
+      "id": "v8",
+      "text": "HTTP 429 采用有限指数退避重试，HTTP 401 先检查凭证，不应重复重试。"
+    }
+  ],
+  "queries": [
+    {
+      "id": "R01",
+      "query": "读取数据缓存没有命中该怎么办",
+      "gold": [
+        "c1"
+      ]
+    },
+    {
+      "id": "R02",
+      "query": "修改数据后缓存删除失败怎样恢复",
+      "gold": [
+        "c2"
+      ]
+    },
+    {
+      "id": "R03",
+      "query": "缓存穿透用什么低成本策略",
+      "gold": [
+        "c3"
+      ]
+    },
+    {
+      "id": "R04",
+      "query": "热点数据同时失效如何避免所有请求都查数据库",
+      "gold": [
+        "c4"
+      ]
+    },
+    {
+      "id": "R05",
+      "query": "TTL 如何避免大面积同时失效",
+      "gold": [
+        "c5"
+      ]
+    },
+    {
+      "id": "R06",
+      "query": "noeviction 内存满了会自动删除数据吗",
+      "gold": [
+        "c6"
+      ]
+    },
+    {
+      "id": "R07",
+      "query": "INCR EXPIRE 为什么要放Lua里",
+      "gold": [
+        "c7"
+      ]
+    },
+    {
+      "id": "R08",
+      "query": "锁过期后旧任务仍写结果怎么办",
+      "gold": [
+        "c8"
+      ]
+    },
+    {
+      "id": "R09",
+      "query": "Producer 投递超时能否断定没有发出去",
+      "gold": [
+        "m1"
+      ]
+    },
+    {
+      "id": "R10",
+      "query": "同一个通知被消费两次怎么办",
+      "gold": [
+        "m2"
+      ]
+    },
+    {
+      "id": "R11",
+      "query": "业务和发送消息如何保持一致",
+      "gold": [
+        "m3"
+      ]
+    },
+    {
+      "id": "R12",
+      "query": "重试次数耗尽以后消息去哪",
+      "gold": [
+        "m4"
+      ]
+    },
+    {
+      "id": "R13",
+      "query": "过时的延迟提醒如何取消",
+      "gold": [
+        "m5"
+      ]
+    },
+    {
+      "id": "R14",
+      "query": "Idempotency-Key 换参数重发返回什么",
+      "gold": [
+        "m8"
+      ]
+    },
+    {
+      "id": "R15",
+      "query": "转账入账失败扣款要怎么处理",
+      "gold": [
+        "d1"
+      ]
+    },
+    {
+      "id": "R16",
+      "query": "最左前缀与EXPLAIN怎么用",
+      "gold": [
+        "d2"
+      ]
+    },
+    {
+      "id": "R17",
+      "query": "Read View 版本链用于什么",
+      "gold": [
+        "d3"
+      ]
+    },
+    {
+      "id": "R18",
+      "query": "version乐观锁需要检查什么",
+      "gold": [
+        "d4"
+      ]
+    },
+    {
+      "id": "R19",
+      "query": "文件合并可以放在SELECT FOR UPDATE里吗",
+      "gold": [
+        "d5"
+      ]
+    },
+    {
+      "id": "R20",
+      "query": "REPEATABLE READ 是哪个引擎的默认隔离级别",
+      "gold": [
+        "d7"
+      ]
+    },
+    {
+      "id": "R21",
+      "query": "分片多大以及用什么算法校验",
+      "gold": [
+        "v1"
+      ]
+    },
+    {
+      "id": "R22",
+      "query": "Range 请求的206和416分别代表什么",
+      "gold": [
+        "v2"
+      ]
+    },
+    {
+      "id": "R23",
+      "query": "上传HLS是否可以请求外部HTTP",
+      "gold": [
+        "v3"
+      ]
+    },
+    {
+      "id": "R24",
+      "query": "识别字幕和画面文字用什么",
+      "gold": [
+        "v4"
+      ]
+    },
+    {
+      "id": "R25",
+      "query": "修改字幕以后怎样防止旧索引覆盖新结果",
+      "gold": [
+        "v5"
+      ]
+    },
+    {
+      "id": "R26",
+      "query": "owner course revision 过滤应该在TopK前还是后",
+      "gold": [
+        "v6"
+      ]
+    },
+    {
+      "id": "R27",
+      "query": "NOT_SENT 对超时模型调用是否适合",
+      "gold": [
+        "v7"
+      ]
+    },
+    {
+      "id": "R28",
+      "query": "429和401如何分别处理",
+      "gold": [
+        "v8"
+      ]
+    },
+    {
+      "id": "R29",
+      "query": "消息重复和上传重复的幂等依据分别是什么",
+      "gold": [
+        "m2",
+        "m8",
+        "v1"
+      ]
+    },
+    {
+      "id": "R30",
+      "query": "缓存与媒体资料更新后分别怎样保持一致",
+      "gold": [
+        "c2",
+        "v5"
+      ]
+    }
+  ]
+}
