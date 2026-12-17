@@ -11,7 +11,7 @@ from videoatlas.agent import Agent
 from videoatlas.config import load
 from videoatlas.files import atomic_json
 from videoatlas.paired_eval import ARMS
-from videoatlas.worker import Worker, Model
+from videoatlas.worker import Model, Worker
 
 
 def uid():
