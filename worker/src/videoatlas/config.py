@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     model_workers: int = Field(1, ge=1, le=2)
     skill_context_policy: Literal["routed", "all"] = "routed"
     answer_review_enabled: bool = False
+    semantic_review_enabled: bool = False
+    comparison_evidence: bool = True
+    evidence_groups: bool = True
     max_duration_seconds: int = 7200
     ffmpeg: str = "ffmpeg"
     ffprobe: str = "ffprobe"

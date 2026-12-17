@@ -20,6 +20,7 @@ from .config import Settings
 from .files import atomic_json
 from .frame_stream import frames as stream_frames
 from .ocr_client import OcrClient
+from .telemetry import span
 
 SAFE_FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,mpeg,ogg,mp3,aac,wav,flac"
 OCR_ENSURE = ContextVar("ocr_ensure", default=lambda: None)
@@ -113,6 +114,11 @@ def subtitle_spans(path: Path) -> list[dict]:
     return result
 
 
+def timed_process(stage: str, args: list[str], ensure: Callable) -> str:
+    with span(stage):
+        return run_process(args, ensure)
+
+
 class MediaParser:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -123,6 +129,10 @@ class MediaParser:
         self.frame_stats = {}
 
     def ocr(self, path: Path) -> str:
+        with span("media.ocr.frame", ocr_device=self.settings.ocr_device):
+            return self._ocr_frame(path)
+
+    def _ocr_frame(self, path: Path) -> str:
         if self.settings.ocr_device == "dml":
             if self._ocr_client is None:
                 self._ocr_client = OcrClient(self.settings)
@@ -254,9 +264,10 @@ class MediaParser:
     def frames(self, source: Path, directory: Path, lease, duration: float) -> list[dict]:
         token = OCR_ENSURE.set(lease.ensure)
         try:
-            if self.settings.ocr_streaming:
-                return self._stream_frames(source, directory, lease, duration)
-            return self._batch_frames(source, directory, lease, duration)
+            with span("media.frames_branch", streaming=self.settings.ocr_streaming):
+                if self.settings.ocr_streaming:
+                    return self._stream_frames(source, directory, lease, duration)
+                return self._batch_frames(source, directory, lease, duration)
         finally:
             try:
                 self.close_ocr()
@@ -346,7 +357,8 @@ class MediaParser:
         frames = directory / "frames"
         frames.mkdir(exist_ok=True)
         interval = max(30, duration / 80)
-        frame_log = run_process(
+        frame_log = timed_process(
+            "media.frame_extract",
             [
                 settings.ffmpeg,
                 "-hide_banner",
@@ -420,7 +432,10 @@ class MediaParser:
         return result
 
     def audio(self, source: Path, directory: Path, lease, duration: float) -> list[dict]:
-        with admission(self.settings, lease.ensure):
+        with (
+            span("media.audio_branch", asr_device=self.settings.asr_device),
+            admission(self.settings, lease.ensure),
+        ):
             return self._audio(source, directory, lease, duration)
 
     def _audio(self, source: Path, directory: Path, lease, duration: float) -> list[dict]:
@@ -429,7 +444,8 @@ class MediaParser:
         wav = directory / "audio.wav"
         if not wav.exists() or wav.stat().st_size < 44:
             temporary = directory / "audio.part.wav"
-            run_process(
+            timed_process(
+                "media.audio_extract",
                 [
                     settings.ffmpeg,
                     "-hide_banner",
@@ -448,10 +464,29 @@ class MediaParser:
             )
             lease.ensure()
             os.replace(temporary, wav)
+        with span("media.asr", asr_device=settings.asr_device):
+            return self._transcribe(wav, directory, lease, duration)
+
+    def _transcribe(self, wav: Path, directory: Path, lease, duration: float) -> list[dict]:
+        settings = self.settings
         lease.progress("识别视频语音", 1)
         partial = directory / "asr-progress.json"
-        result = json.loads(partial.read_text(encoding="utf-8")) if partial.exists() else []
-        resume = max((span["end_ms"] / 1000 for span in result), default=0)
+        try:
+            checkpoint = json.loads(partial.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            checkpoint = {}
+        # Earlier checkpoints stored the last utterance end but not the decoder window.
+        # Rebuild those partial audio results once while retaining the extracted audio and OCR cache.
+        if not isinstance(checkpoint, dict):
+            checkpoint = {}
+        saved = checkpoint.get("spans", [])
+        if checkpoint.get("complete") is True:
+            lease.preview(saved)
+            lease.progress("语音识别完成", 100)
+            return saved
+        window = checkpoint.get("restart_frame", 0)
+        committed = checkpoint.get("committed", 0)
+        result = saved[:committed]
         # A reclaimed job has a new generation and cannot display the old preview rows.
         if result:
             lease.preview(result)
@@ -469,20 +504,24 @@ class MediaParser:
             )
         last_preview, preview_start = time.monotonic(), len(result)
         try:
-            segments, _ = self._asr.transcribe(
+            segments, info = self._asr.transcribe(
                 str(wav),
                 beam_size=settings.asr_beam_size,
                 vad_filter=False,
                 condition_on_previous_text=False,
-                clip_timestamps=str(resume),
+                clip_timestamps=str(window / self._asr.frames_per_second) if window else "0",
+                language=checkpoint.get("language"),
             )
             for segment in segments:
                 lease.ensure()
                 content = segment.text.strip()
                 start_ms = int(segment.start * 1000)
                 end_ms = min(int(duration * 1000), int(segment.end * 1000))
-                if not content or end_ms <= start_ms or segment.end <= resume + 0.02:
+                if not content or end_ms <= start_ms:
                     continue
+                if segment.seek != window:
+                    # A new seek proves the preceding decoder window was consumed in full.
+                    window, committed = segment.seek, len(result)
                 result.append(
                     {
                         "id": f"a{len(result):05}",
@@ -501,14 +540,22 @@ class MediaParser:
                     or len(result) - preview_start >= 8
                     or time.monotonic() - last_preview >= 10
                 ):
-                    atomic_json(partial, result)
+                    atomic_json(
+                        partial,
+                        {
+                            "spans": result,
+                            "restart_frame": window,
+                            "committed": committed,
+                            "language": info.language,
+                        },
+                    )
                     lease.preview(result[preview_start:])
                     preview_start, last_preview = len(result), time.monotonic()
         finally:
             self._asr = None
+        lease.ensure()
+        atomic_json(partial, {"spans": result, "complete": True})
         if preview_start < len(result):
-            lease.ensure()
-            atomic_json(partial, result)
             lease.preview(result[preview_start:])
         lease.progress("语音识别完成", 100)
         return result

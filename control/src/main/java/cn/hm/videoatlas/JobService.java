@@ -1,6 +1,7 @@
 package cn.hm.videoatlas;
 
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -8,9 +9,13 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class JobService {
   public static final int EVENT_PAGE_SIZE = 300;
+  public static final int BACKGROUND_CAPACITY = 8;
+  public static final int TOTAL_CAPACITY = 10;
   private final JdbcTemplate db;
   private final Support codec;
   private final LibraryService library;
+  @Value("${atlas.queue}")
+  private String queueMode;
   private static final Set<String> TERMINAL = Set.of("SUCCEEDED", "FAILED", "CANCELLED");
 
   public JobService(JdbcTemplate db, Support codec, LibraryService library) {
@@ -102,13 +107,13 @@ public class JobService {
                   + " LIMIT 12",
               chat));
     String body = codec.json(payload);
-    checkCapacity(owner);
+    checkCapacity(owner, kind);
     String id = Support.id();
     long now = Support.now();
     db.update(
         "INSERT INTO"
-            + " work_job(id,owner_id,course_id,asset_id,conversation_id,kind,payload,fingerprint,idempotency_key,state,created,updated)"
-            + " VALUES(?,?,?,?,?,?,?,?,?,'QUEUED',?,?)",
+            + " work_job(id,owner_id,course_id,asset_id,conversation_id,kind,payload,fingerprint,idempotency_key,state,created,updated,deadline_at)"
+            + " VALUES(?,?,?,?,?,?,?,?,?,'QUEUED',?,?,?)",
         id,
         owner,
         course,
@@ -119,11 +124,16 @@ public class JobService {
         fingerprint,
         key,
         now,
-        now);
+        now,
+        deadline(kind, now));
+    // Local delivery has no external side effect. Commit readiness and receipt together.
+    boolean localAsk = "local".equals(queueMode) && kind.equals("ASK");
+    if (localAsk) ready(id, 1);
     db.update(
-        "INSERT INTO dispatch_outbox(id,job_id,generation,state) VALUES(?,?,1,'PENDING')",
+        "INSERT INTO dispatch_outbox(id,job_id,generation,state) VALUES(?,?,1,?)",
         Support.id(),
-        id);
+        id,
+        localAsk ? "SENT" : "PENDING");
     if (chat != null)
       db.update(
           "INSERT INTO message VALUES(?,?,'user',?,'[]',?,?)",
@@ -132,7 +142,7 @@ public class JobService {
           input.getOrDefault("question", ""),
           id,
           now);
-    event(id, 1, "submitted", "status", Map.of("state", "QUEUED", "progress", 0));
+    event(id, 1, "submitted", "status", Map.of("state", localAsk ? "READY" : "QUEUED", "progress", 0));
     return get(owner, id);
   }
 
@@ -165,16 +175,17 @@ public class JobService {
     var row =
         db.queryForMap("SELECT * FROM work_job WHERE id=? AND owner_id=? FOR UPDATE", id, owner);
     if (!Set.of("FAILED", "CANCELLED").contains(row.get("state"))) Support.conflict("只能重试失败或取消的任务");
-    checkCapacity(owner);
+    checkCapacity(owner, (String) row.get("kind"));
     if (row.get("kind").equals("INGEST")) noActiveIngest((String) row.get("asset_id"), id);
     validateSources(codec.object((String) row.get("payload")), row.get("kind").equals("INGEST"));
     int generation = ((Number) row.get("generation")).intValue() + 1;
     db.update(
         "UPDATE work_job SET"
-            + " state='QUEUED',generation=?,attempts=0,retry_round=retry_round+1,worker_id=NULL,lease_until=0,progress=0,stage='',error_code=NULL,result=NULL,updated=?"
+            + " state='QUEUED',generation=?,attempts=0,retry_round=retry_round+1,worker_id=NULL,lease_until=0,progress=0,stage='',error_code=NULL,result=NULL,updated=?,deadline_at=?"
             + " WHERE id=?",
         generation,
         Support.now(),
+        deadline((String) row.get("kind"), Support.now()),
         id);
     db.update(
         "INSERT INTO dispatch_outbox(id,job_id,generation,state) VALUES(?,?,?,'PENDING')",
@@ -211,11 +222,12 @@ public class JobService {
     long now = Support.now();
     var args = new ArrayList<Object>();
     args.add(now);
+    args.add(now);
     args.addAll(kinds);
     var rows =
         db.queryForList(
             "SELECT id FROM work_job WHERE (state='READY' OR (state='RUNNING' AND lease_until<?))"
-                + " AND attempts<5 AND kind IN ("
+                + " AND attempts<5 AND (deadline_at=0 OR deadline_at>?) AND kind IN ("
                 + String.join(",", Collections.nCopies(kinds.size(), "?"))
                 + ") ORDER BY created LIMIT 8",
             args.toArray());
@@ -225,11 +237,13 @@ public class JobService {
           db.update(
               "UPDATE work_job SET"
                   + " state='RUNNING',worker_id=?,lease_until=?,generation=generation+1,attempts=attempts+1,total_attempts=total_attempts+1,updated=?"
-                  + " WHERE id=? AND attempts<5 AND (state='READY' OR (state='RUNNING' AND lease_until<?))",
+                  + " WHERE id=? AND attempts<5 AND (deadline_at=0 OR deadline_at>?)"
+                  + " AND (state='READY' OR (state='RUNNING' AND lease_until<?))",
               worker,
               now + 60000,
               now,
               id,
+              now,
               now);
       if (n == 1) {
         var job = db.queryForMap("SELECT * FROM work_job WHERE id=?", id);
@@ -250,12 +264,14 @@ public class JobService {
   public boolean heartbeat(String job, String worker, int generation) {
     return db.update(
             "UPDATE work_job SET lease_until=?,updated=? WHERE id=? AND generation=? AND"
-                + " worker_id=? AND state='RUNNING' AND lease_until>=?",
+                + " worker_id=? AND state='RUNNING' AND lease_until>=?"
+                + " AND (deadline_at=0 OR deadline_at>?)",
             Support.now() + 60000,
             Support.now(),
             job,
             generation,
             worker,
+            Support.now(),
             Support.now())
         == 1;
   }
@@ -264,18 +280,21 @@ public class JobService {
     var rows =
         db.queryForList(
             "SELECT * FROM work_job WHERE id=? AND worker_id=? AND generation=? AND state='RUNNING'"
-                + " AND lease_until>=?",
+                + " AND lease_until>=? AND (deadline_at=0 OR deadline_at>?)",
             id,
             worker,
             generation,
+            Support.now(),
             Support.now());
     if (rows.isEmpty()) Support.conflict("任务租约已失效");
     return rows.get(0);
   }
 
+  @Transactional
   public void progress(
       String id, String worker, int generation, String key, String kind, Map<String, Object> body) {
-    requireLease(id, worker, generation);
+    var current = db.queryForMap("SELECT * FROM work_job WHERE id=? FOR UPDATE", id);
+    requireCurrentLease(current, worker, generation);
     if (!Set.of("status", "token", "tool", "warning").contains(kind)) Support.bad("未知事件类型");
     if (kind.equals("status")) {
       int value = body.get("progress") instanceof Number n ? n.intValue() : 0;
@@ -290,6 +309,15 @@ public class JobService {
           worker);
     }
     event(id, generation, Support.text(key, 100), kind, body);
+  }
+
+  static void requireCurrentLease(Map<String, Object> row, String worker, int generation) {
+    long now = Support.now();
+    long deadline = ((Number) row.get("deadline_at")).longValue();
+    if (!"RUNNING".equals(row.get("state")) || !worker.equals(row.get("worker_id"))
+        || ((Number) row.get("generation")).intValue() != generation
+        || ((Number) row.get("lease_until")).longValue() < now
+        || (deadline > 0 && deadline <= now)) Support.conflict("任务租约已失效");
   }
 
   public void event(String id, int generation, String key, String kind, Object body) {
@@ -318,9 +346,45 @@ public class JobService {
   }
 
   // Caller holds atlas_user FOR UPDATE: submissions and retries share the same capacity fence.
-  private void checkCapacity(String owner) {
-    if (db.queryForObject("SELECT COUNT(*) FROM work_job WHERE owner_id=? AND state IN ('QUEUED','READY','RUNNING')",Integer.class,owner)>=8)
+  private void checkCapacity(String owner, String kind) {
+    int ceiling = kind.equals("ASK") ? TOTAL_CAPACITY : BACKGROUND_CAPACITY;
+    if (db.queryForObject("SELECT COUNT(*) FROM work_job WHERE owner_id=? AND state IN ('QUEUED','READY','RUNNING')",Integer.class,owner)>=ceiling)
       Support.conflict("已有较多任务，请等待或取消");
+  }
+
+  private static long deadline(String kind, long now) {
+    // One budget includes queue wait, lease recovery, tools and model retries.
+    // An explicit user retry starts a new, separately counted round.
+    return now + switch (kind) {
+      case "ASK" -> 600_000L;
+      case "INGEST" -> 14_400_000L;
+      default -> 3_600_000L;
+    };
+  }
+
+  @Transactional
+  public void expireJobs() {
+    long now = Support.now();
+    for (var candidate : db.queryForList(
+        "SELECT id FROM work_job WHERE state IN ('QUEUED','READY','RUNNING') AND"
+            + " ((deadline_at>0 AND deadline_at<=?) OR (state='RUNNING' AND lease_until<? AND attempts>=5))"
+            + " ORDER BY updated LIMIT 100", now, now)) {
+      String id = (String) candidate.get("id");
+      var row = db.queryForMap("SELECT * FROM work_job WHERE id=? FOR UPDATE", id);
+      if (TERMINAL.contains(row.get("state"))) continue;
+      long limit = ((Number) row.get("deadline_at")).longValue();
+      boolean timedOut = limit > 0 && limit <= now;
+      boolean exhausted = row.get("state").equals("RUNNING")
+          && ((Number) row.get("lease_until")).longValue() < now
+          && ((Number) row.get("attempts")).intValue() >= 5;
+      if (!timedOut && !exhausted) continue;
+      String code = timedOut ? "TASK_DEADLINE" : "RETRY_LIMIT";
+      db.update("UPDATE work_job SET state='FAILED',error_code=?,worker_id=NULL,lease_until=0,updated=? WHERE id=?",
+          code, now, id);
+      db.update("DELETE FROM processing_preview WHERE job_id=?", id);
+      event(id, ((Number) row.get("generation")).intValue(), "expired", "status",
+          Map.of("state", "FAILED", "code", code));
+    }
   }
 
   private void noActiveIngest(String asset, String except) {
@@ -339,11 +403,19 @@ public class JobService {
     for (var source : sources) {
       var row =
           db.queryForMap(
-              "SELECT revision,state FROM asset WHERE id=? AND owner_id=? FOR UPDATE",
+              "SELECT revision FROM asset WHERE id=? AND owner_id=? FOR UPDATE",
               source.get("id"),
               payload.get("owner"));
-      if (((Number) row.get("revision")).intValue() != ((Number) source.get("revision")).intValue()
-          || (!forIngest && !row.get("state").equals("READY"))) Support.conflict("资料版本已变化，请重新提交任务");
+      int revision = ((Number) source.get("revision")).intValue();
+      if (forIngest) {
+        if (((Number) row.get("revision")).intValue() != revision) Support.conflict("资料版本已变化，请重新提交任务");
+      } else {
+        var published = db.queryForList(
+            "SELECT index_key FROM asset_publication WHERE asset_id=? AND revision=? FOR UPDATE",
+            String.class, source.get("id"), revision);
+        if (published.isEmpty() || !Objects.equals(published.get(0), source.get("index_key")))
+          Support.conflict("资料版本已变化，请重新提交任务");
+      }
     }
   }
 

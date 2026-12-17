@@ -1,6 +1,7 @@
 """Lease-aware OCR process isolation with bounded messages, memory and owned cleanup."""
 
 import json
+import math
 import os
 import queue
 import subprocess
@@ -15,6 +16,7 @@ import psutil
 from filelock import FileLock, Timeout
 
 from .config import PROJECT
+from .telemetry import span
 
 
 class OcrClient:
@@ -163,18 +165,32 @@ class OcrClient:
             completed = False
             try:
                 if self.process is None:
-                    self._start(ensure)
+                    with span("media.ocr.initialize") as startup:
+                        self._start(ensure)
+                        initialization = self.metadata.get("initialization_seconds")
+                        if isinstance(initialization, (int, float)) and math.isfinite(initialization):
+                            startup.set_attribute("ocr.child.seconds", initialization)
                 ensure()
                 key = uuid.uuid4().hex
-                self.process.stdin.write((json.dumps(dict(id=key, path=str(path))) + "\n").encode("utf-8"))
-                self.process.stdin.flush()
-                result = self._wait(ensure, 90)
-                if (
-                    not isinstance(result, dict)
-                    or result.get("id") != key
-                    or not isinstance(result.get("text"), str)
-                ):
-                    raise RuntimeError("OCR_PROCESS_PROTOCOL")
+                with span("media.ocr.request") as request_span:
+                    self.process.stdin.write(
+                        (json.dumps(dict(id=key, path=str(path))) + "\n").encode("utf-8")
+                    )
+                    self.process.stdin.flush()
+                    result = self._wait(ensure, 90)
+                    if (
+                        not isinstance(result, dict)
+                        or result.get("id") != key
+                        or not isinstance(result.get("text"), str)
+                    ):
+                        raise RuntimeError("OCR_PROCESS_PROTOCOL")
+                    timings = {"engine": result.get("engine_seconds")}
+                    stages = result.get("stage_seconds")
+                    if isinstance(stages, list) and len(stages) == 3:
+                        timings.update(zip(("detect", "classify", "recognize"), stages, strict=True))
+                    for name, seconds in timings.items():
+                        if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds >= 0:
+                            request_span.set_attribute(f"ocr.{name}.seconds", seconds)
                 completed = True
                 return result["text"]
             finally:

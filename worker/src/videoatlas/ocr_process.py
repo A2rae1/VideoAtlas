@@ -5,10 +5,12 @@ import hashlib
 import importlib.metadata
 import json
 import sys
+import time
 from pathlib import Path
 
 
 def main():
+    initialized_at = time.perf_counter()
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--device", type=int, required=True)
     args = cli.parse_args()
@@ -67,6 +69,7 @@ def main():
                 provider=session.get_providers()[0],
                 onnxruntime=ort.__version__,
                 model_sha256=hashlib.sha256(model.read_bytes()).hexdigest(),
+                initialization_seconds=time.perf_counter() - initialized_at,
             )
         ),
         flush=True,
@@ -81,13 +84,23 @@ def main():
         with Image.open(path) as image:
             if image.width * image.height > 25_000_000:
                 raise ValueError("OCR_INPUT_LIMIT")
+        started = time.perf_counter()
         output = engine(str(path))
+        elapsed = time.perf_counter() - started
         rows = output.txts if output.txts is not None else []
         scores = output.scores if output.scores is not None else []
         text = "\n".join(t for t, s in zip(rows, scores, strict=True) if s >= 0.55)
         if len(text.encode("utf-8")) > 256 * 1024:
             raise ValueError("OCR_RESULT_LIMIT")
-        print(json.dumps({"id": request["id"], "text": text}, ensure_ascii=False), flush=True)
+        stages = output.elapse_list
+        print(
+            json.dumps(
+                {"id": request["id"], "text": text, "engine_seconds": elapsed, "stage_seconds": stages},
+                ensure_ascii=False,
+                allow_nan=False,
+            ),
+            flush=True,
+        )
 
 
 if __name__ == "__main__":

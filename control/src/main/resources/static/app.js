@@ -4156,7 +4156,7 @@ function switchTab(tab) {
 function selectOptions(node, assets, label) {
   const previous = node.value;
   node.replaceChildren(new Option(label, ""));
-  for (const asset of assets.filter((a3) => a3.state === "READY"))
+  for (const asset of assets.filter((a3) => a3.published_revision != null))
     node.add(new Option(asset.name, asset.id));
   if ([...node.options].some((o) => o.value === previous))
     node.value = previous;
@@ -4179,7 +4179,7 @@ async function loadAssets() {
         stateNames[asset.state] || asset.state
       ),
       document.createTextNode(
-        ` \xB7 ${asset.kind === "VIDEO" ? "\u89C6\u9891" : asset.kind === "PDF" ? "\u8BFE\u4EF6" : "\u5B57\u5E55"} \xB7 \u7248\u672C ${asset.revision}`
+        ` \xB7 ${asset.kind === "VIDEO" ? "\u89C6\u9891" : asset.kind === "PDF" ? "\u8BFE\u4EF6" : "\u5B57\u5E55"} \xB7 \u7248\u672C ${asset.published_revision ?? asset.revision}`
       )
     );
     card.append(meta);
@@ -4275,7 +4275,7 @@ async function processAsset(asset) {
   notice("\u89E3\u6790\u5DF2\u53D7\u7406\uFF0C\u53EF\u4EE5\u7EE7\u7EED\u4F7F\u7528\u5DE5\u4F5C\u53F0");
   await refreshJobs();
 }
-async function viewAsset(asset, time = 0, page = null, revision = asset.revision) {
+async function viewAsset(asset, time = 0, page = null, revision = asset.published_revision ?? asset.revision) {
   const request = ++viewerGeneration;
   $2("spans").replaceChildren();
   const media = $2("video");
@@ -4284,7 +4284,7 @@ async function viewAsset(asset, time = 0, page = null, revision = asset.revision
   media.removeAttribute("src");
   media.load();
   $2("viewer").hidden = false;
-  $2("viewer-title").textContent = asset.name + (revision !== asset.revision ? ` \xB7 \u5386\u53F2\u7248\u672C ${revision}` : "");
+  $2("viewer-title").textContent = asset.name + (revision !== (asset.published_revision ?? asset.revision) ? ` \xB7 \u5386\u53F2\u7248\u672C ${revision}` : "");
   $2("video").hidden = asset.kind !== "VIDEO";
   $2("pdf-viewer").hidden = asset.kind !== "PDF";
   const playback = await api(`/assets/${asset.id}/playback`, {
@@ -4328,10 +4328,52 @@ async function viewAsset(asset, time = 0, page = null, revision = asset.revision
     $2("pdf-viewer").src = playback.url + (page ? "#page=" + page : "");
   $2("spans").replaceChildren();
   {
-    const published = asset.state === "READY" || revision !== asset.revision;
+    const published = asset.published_revision != null && revision <= asset.published_revision;
     const spans = published ? await api(`/assets/${asset.id}/spans?revision=${revision}`) : (await api(`/assets/${asset.id}/preview`)).spans;
     if (request !== viewerGeneration) return;
-    if (!published) $2("spans").append(el("p", "muted", "\u89E3\u6790\u4E2D\u7684\u7247\u6BB5\u9884\u89C8\uFF0C\u5C1A\u672A\u8986\u76D6\u5B8C\u6574\u8D44\u6599\uFF1B\u5B8C\u6210\u540E\u53EF\u751F\u6210\u5B66\u4E60\u8D44\u6599\u5E76\u95EE\u7B54\u3002"));
+    if (!published) {
+      $2("spans").append(el("p", "muted", "\u89E3\u6790\u4E2D\u7684\u7247\u6BB5\u9884\u89C8\uFF0C\u5C1A\u672A\u8986\u76D6\u5B8C\u6574\u8D44\u6599\uFF1B\u5B8C\u6210\u540E\u53EF\u751F\u6210\u5B66\u4E60\u8D44\u6599\u5E76\u95EE\u7B54\u3002"));
+      if (asset.kind === "VIDEO") {
+        const form = el("form", "actions");
+        const input = el("input");
+        input.placeholder = "\u641C\u7D22\u5DF2\u8BC6\u522B\u7684\u8BED\u97F3";
+        input.setAttribute("aria-label", input.placeholder);
+        input.maxLength = 120;
+        input.required = true;
+        const submit = el("button", "", "\u641C\u7D22");
+        const results = el("div");
+        form.append(input, submit);
+        $2("spans").append(form, results);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const query = input.value.trim();
+          if (!query) return;
+          submit.disabled = true;
+          try {
+            const response = await api(
+              `/assets/${asset.id}/preview/search?q=${encodeURIComponent(query)}`
+            );
+            if (request !== viewerGeneration) return;
+            results.replaceChildren();
+            if (response.coverage === "partial_transcript")
+              results.append(el("p", "muted", `\u8BED\u97F3\u7247\u6BB5\u5DF2\u8BC6\u522B\u81F3 ${formatTime(response.covered_until_ms)}\uFF0C\u641C\u7D22\u8303\u56F4\u968F\u89E3\u6790\u66F4\u65B0\u3002`));
+            if (!response.spans.length)
+              results.append(el("p", "muted", "\u5F53\u524D\u53EF\u641C\u7D22\u8303\u56F4\u5185\u6CA1\u6709\u5339\u914D\u7247\u6BB5\u3002"));
+            for (const span of response.spans) {
+              const line = el("div", "span-row");
+              line.append(button(formatTime(span.start_ms), () => {
+                media.currentTime = span.start_ms / 1e3;
+              }), el("div", "span-text", span.text_body));
+              results.append(line);
+            }
+          } catch (error) {
+            if (request === viewerGeneration) notice(error.message);
+          } finally {
+            submit.disabled = false;
+          }
+        });
+      }
+    }
     for (const span of spans) {
       const row = el("div", "span-row");
       const jump = button(
@@ -4372,7 +4414,7 @@ function citations(items) {
   const row = el("div", "citations");
   for (let i = 0; i < items.length; i++) {
     const cite = items[i], asset = state.assets.find((a3) => a3.id === cite.asset_id);
-    const label = `[${i + 1}] ${cite.asset_name} \xB7 ${cite.page ? "\u7B2C" + cite.page + "\u9875" : formatTime(cite.start_ms || 0)}${asset && asset.revision !== cite.revision ? " \xB7 \u65E7\u7248\u672C" : ""}`;
+    const label = `[${i + 1}] ${cite.asset_name} \xB7 ${cite.page ? "\u7B2C" + cite.page + "\u9875" : formatTime(cite.start_ms || 0)}${asset && asset.published_revision !== cite.revision ? " \xB7 \u65E7\u7248\u672C" : ""}`;
     const node = button(label, async () => {
       if (!asset) throw new Error("\u8BE5\u6765\u6E90\u5F53\u524D\u4E0D\u53EF\u7528");
       if (cite.source === "VISUAL") {

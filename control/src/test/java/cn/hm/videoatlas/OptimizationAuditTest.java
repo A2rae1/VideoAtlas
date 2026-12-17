@@ -25,6 +25,7 @@ class OptimizationAuditTest {
   @Autowired JobService jobs;
   @Autowired MaterialRevisionService revisions;
   @Autowired EvidencePreviewService previews;
+  @Autowired IndexReferences indexReferences;
   @Autowired ArtifactService artifacts;
   @Autowired Support codec;
   protected String owner, course, asset;
@@ -85,6 +86,7 @@ class OptimizationAuditTest {
 
   protected void readyAsset() {
     db.update("UPDATE asset SET state='READY',index_key='audit',parser_fingerprint='audit',embedding_model='audit' WHERE id=?", asset);
+    db.update("INSERT INTO asset_publication VALUES(?,1,'audit')", asset);
   }
 
   private void analyses(int count) {
@@ -139,6 +141,36 @@ class OptimizationAuditTest {
     assertEquals("corrected",db.queryForObject("SELECT text_body FROM correction WHERE asset_id=? AND revision=2",String.class,asset));
   }
 
+  @Test void rebuildKeepsThePublishedRevisionAndPinsAnAlreadyAcceptedQuestion() {
+    readyAsset();
+    db.update("INSERT INTO evidence_span VALUES(?,1,'s1',0,3000,NULL,'original','ASR')",asset);
+    String id = ingest();
+    var during = library.sourceManifest(owner,course,asset,true).get(0);
+    assertEquals(1, ((Number) during.get("revision")).intValue());
+    assertEquals("original", library.spans(owner,asset).get(0).get("text_body"));
+    assertEquals(1,previews.search(owner,asset,"original").get("revision"));
+    assertEquals("published",previews.search(owner,asset,"original").get("coverage"));
+    var question = jobs.submit(owner,course,asset,null,"ASK",Map.of("question","内容是什么？"),Support.id());
+
+    jobs.ready(id,1);
+    var claimed = jobs.claim("replacement-worker",List.of("INGEST"));
+    int generation = ((Number) claimed.get("generation")).intValue();
+    String replacementKey=JobService.indexKey(id,generation);
+    assertTrue(indexReferences.retained().stream().anyMatch(r->replacementKey.equals(r.get("index_key"))));
+    artifacts.complete(id,"replacement-worker",generation,Map.of(
+        "spans",List.of(Map.of("id","s1","text","replacement","start_ms",0,"end_ms",3000,"source","ASR")),
+        "retrieval_backend","qdrant+fts","parser_fingerprint","audit","embedding_model","audit",
+        "index_key",replacementKey));
+
+    assertEquals("replacement", library.spans(owner,asset).get(0).get("text_body"));
+    assertEquals("original", library.spans(owner,asset,1).get(0).get("text_body"));
+    assertEquals(2,previews.search(owner,asset,"replacement").get("revision"));
+    var pinned = codec.object((String) question.get("payload"));
+    assertDoesNotThrow(() -> jobs.validateSources(pinned,false));
+    db.update("DELETE FROM asset WHERE id=?",asset);
+    assertTrue(indexReferences.retained().stream().noneMatch(r->asset.equals(r.get("asset"))));
+  }
+
   @Test void previewIsOwnedPartialAndFencedAfterCancellation() {
     String id=ingest();jobs.ready(id,1);
     var job=jobs.claim("preview-worker",List.of("INGEST"));
@@ -147,10 +179,16 @@ class OptimizationAuditTest {
     previews.publish(id,"preview-worker",generation,spans);
     assertEquals(false,previews.get(owner,asset).get("complete"));
     assertEquals(1,((List<?>)previews.get(owner,asset).get("spans")).size());
+    assertEquals("partial_transcript",previews.search(owner,asset,"TRANSCRIPT").get("coverage"));
+    assertEquals(1000L,previews.search(owner,asset,"transcript").get("covered_until_ms"));
+    assertEquals(1,((List<?>)previews.search(owner,asset,"transcript").get("spans")).size());
+    assertTrue(((List<?>)previews.search(owner,asset,"%").get("spans")).isEmpty());
     assertTrue(library.sourceManifest(owner,course,asset,true).isEmpty());
     assertThrows(ResponseStatusException.class,()->previews.get("another-owner",asset));
+    assertThrows(ResponseStatusException.class,()->previews.search("another-owner",asset,"transcript"));
     jobs.cancel(owner,id);
     assertTrue(((List<?>)previews.get(owner,asset).get("spans")).isEmpty());
+    assertTrue(((List<?>)previews.search(owner,asset,"transcript").get("spans")).isEmpty());
     assertThrows(ResponseStatusException.class,()->previews.publish(id,"preview-worker",generation,spans));
   }
 

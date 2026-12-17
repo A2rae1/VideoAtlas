@@ -134,11 +134,7 @@ public class QueueBridge {
         "UPDATE dispatch_outbox SET state='PENDING',next_attempt=0,lease_until=0 WHERE state='SENT'"
             + " AND job_id IN (SELECT id FROM work_job WHERE state='QUEUED' AND updated<?)",
         now - 30000);
-    db.update(
-        "UPDATE work_job SET state='FAILED',error_code='RETRY_LIMIT',updated=? WHERE"
-            + " state='RUNNING' AND lease_until<? AND attempts>=5",
-        now,
-        now);
+    jobs.expireJobs();
   }
 
   @PreDestroy

@@ -35,24 +35,24 @@ class Storage:
             return
         temporary = target.with_suffix(".download")
         target.parent.mkdir(parents=True, exist_ok=True)
+        checksum = hashlib.sha256()
         try:
             if self.settings.storage == "local":
                 source = (self.settings.local_object_root / key).resolve()
                 if not source.is_relative_to(self.settings.local_object_root.resolve()):
                     raise ValueError("Invalid object path")
-                with source.open("rb") as src, temporary.open("wb") as dst:
-                    while chunk := src.read(1024 * 1024):
-                        ensure()
-                        dst.write(chunk)
+                stream = source.open("rb")
             else:
                 response = self.s3.get_object(Bucket=self.settings.s3_bucket, Key=key)
-                with response["Body"] as source, temporary.open("wb") as output:
-                    while chunk := source.read(1024 * 1024):
-                        ensure()
-                        output.write(chunk)
+                stream = response["Body"]
+            with stream as src, temporary.open("wb") as output:
+                while chunk := src.read(1024 * 1024):
+                    ensure()
+                    output.write(chunk)
+                    checksum.update(chunk)
             if (
                 temporary.stat().st_size != asset["byte_size"]
-                or self.digest(temporary) != asset["content_hash"]
+                or checksum.hexdigest() != asset["content_hash"]
             ):
                 raise ValueError("Source checksum mismatch")
             ensure()

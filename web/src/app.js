@@ -233,7 +233,7 @@ function switchTab(tab) {
 function selectOptions(node, assets, label) {
   const previous = node.value;
   node.replaceChildren(new Option(label, ""));
-  for (const asset of assets.filter((a) => a.state === "READY"))
+  for (const asset of assets.filter((a) => a.published_revision != null))
     node.add(new Option(asset.name, asset.id));
   if ([...node.options].some((o) => o.value === previous))
     node.value = previous;
@@ -256,7 +256,7 @@ async function loadAssets() {
         stateNames[asset.state] || asset.state,
       ),
       document.createTextNode(
-        ` · ${asset.kind === "VIDEO" ? "视频" : asset.kind === "PDF" ? "课件" : "字幕"} · 版本 ${asset.revision}`,
+        ` · ${asset.kind === "VIDEO" ? "视频" : asset.kind === "PDF" ? "课件" : "字幕"} · 版本 ${asset.published_revision ?? asset.revision}`,
       ),
     );
     card.append(meta);
@@ -362,7 +362,7 @@ async function viewAsset(
   asset,
   time = 0,
   page = null,
-  revision = asset.revision,
+  revision = asset.published_revision ?? asset.revision,
 ) {
   const request = ++viewerGeneration;
   $("spans").replaceChildren();
@@ -373,7 +373,7 @@ async function viewAsset(
   media.load();
   $("viewer").hidden = false;
   $("viewer-title").textContent =
-    asset.name + (revision !== asset.revision ? ` · 历史版本 ${revision}` : "");
+    asset.name + (revision !== (asset.published_revision ?? asset.revision) ? ` · 历史版本 ${revision}` : "");
   $("video").hidden = asset.kind !== "VIDEO";
   $("pdf-viewer").hidden = asset.kind !== "PDF";
   const playback = await api(`/assets/${asset.id}/playback`, {
@@ -421,12 +421,54 @@ async function viewAsset(
     $("pdf-viewer").src = playback.url + (page ? "#page=" + page : "");
   $("spans").replaceChildren();
   {
-    const published = asset.state === "READY" || revision !== asset.revision;
+    const published = asset.published_revision != null && revision <= asset.published_revision;
     const spans = published
       ? await api(`/assets/${asset.id}/spans?revision=${revision}`)
       : (await api(`/assets/${asset.id}/preview`)).spans;
     if (request !== viewerGeneration) return;
-    if (!published) $("spans").append(el("p", "muted", "解析中的片段预览，尚未覆盖完整资料；完成后可生成学习资料并问答。"));
+    if (!published) {
+      $("spans").append(el("p", "muted", "解析中的片段预览，尚未覆盖完整资料；完成后可生成学习资料并问答。"));
+      if (asset.kind === "VIDEO") {
+        const form = el("form", "actions");
+        const input = el("input");
+        input.placeholder = "搜索已识别的语音";
+        input.setAttribute("aria-label", input.placeholder);
+        input.maxLength = 120;
+        input.required = true;
+        const submit = el("button", "", "搜索");
+        const results = el("div");
+        form.append(input, submit);
+        $("spans").append(form, results);
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const query = input.value.trim();
+          if (!query) return;
+          submit.disabled = true;
+          try {
+            const response = await api(
+              `/assets/${asset.id}/preview/search?q=${encodeURIComponent(query)}`,
+            );
+            if (request !== viewerGeneration) return;
+            results.replaceChildren();
+            if (response.coverage === "partial_transcript")
+              results.append(el("p", "muted", `语音片段已识别至 ${formatTime(response.covered_until_ms)}，搜索范围随解析更新。`));
+            if (!response.spans.length)
+              results.append(el("p", "muted", "当前可搜索范围内没有匹配片段。"));
+            for (const span of response.spans) {
+              const line = el("div", "span-row");
+              line.append(button(formatTime(span.start_ms), () => {
+                media.currentTime = span.start_ms / 1000;
+              }), el("div", "span-text", span.text_body));
+              results.append(line);
+            }
+          } catch (error) {
+            if (request === viewerGeneration) notice(error.message);
+          } finally {
+            submit.disabled = false;
+          }
+        });
+      }
+    }
     for (const span of spans) {
       const row = el("div", "span-row");
       const jump = button(
@@ -468,7 +510,7 @@ function citations(items) {
   for (let i = 0; i < items.length; i++) {
     const cite = items[i],
       asset = state.assets.find((a) => a.id === cite.asset_id);
-    const label = `[${i + 1}] ${cite.asset_name} · ${cite.page ? "第" + cite.page + "页" : formatTime(cite.start_ms || 0)}${asset && asset.revision !== cite.revision ? " · 旧版本" : ""}`;
+    const label = `[${i + 1}] ${cite.asset_name} · ${cite.page ? "第" + cite.page + "页" : formatTime(cite.start_ms || 0)}${asset && asset.published_revision !== cite.revision ? " · 旧版本" : ""}`;
     const node = button(label, async () => {
       if (!asset) throw new Error("该来源当前不可用");
       if (cite.source === "VISUAL") {

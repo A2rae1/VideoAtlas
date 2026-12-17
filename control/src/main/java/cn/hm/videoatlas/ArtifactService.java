@@ -27,10 +27,7 @@ public class ArtifactService {
     // Locking reads must precede any consistent read: an RR snapshot can otherwise hide
     // cancellation.
     var job = db.queryForMap("SELECT * FROM work_job WHERE id=? FOR UPDATE", id);
-    if (!job.get("state").equals("RUNNING")
-        || !worker.equals(job.get("worker_id"))
-        || ((Number) job.get("generation")).intValue() != generation
-        || Support.number(job, "lease_until") < Support.now()) Support.conflict("任务租约已失效");
+    JobService.requireCurrentLease(job, worker, generation);
     String kind = (String) job.get("kind");
     var payload = codec.object((String) job.get("payload"));
     jobs.validateSources(payload, kind.equals("INGEST"));
@@ -60,6 +57,8 @@ public class ArtifactService {
           source.get("id"),
           source.get("revision"));
       insertSpans(source, spans);
+      db.update("INSERT INTO asset_publication(asset_id,revision,index_key) VALUES(?,?,?)",
+          source.get("id"), source.get("revision"), result.get("index_key"));
       db.update(
           "UPDATE asset SET state='READY',index_key=?,parser_fingerprint=?,embedding_model=? WHERE"
               + " id=? AND revision=?",

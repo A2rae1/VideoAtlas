@@ -146,6 +146,26 @@ def test_vector_cache_never_reuses_another_owner_or_model_revision(tmp_path, mon
     assert len(encoded) == 3
 
 
+def test_length_batches_keep_vector_order_with_mixed_cache_hits(tmp_path):
+    repository = Repository(Settings(_env_file=None, data=tmp_path))
+    batches = []
+
+    def embed(texts, **kwargs):
+        batches.append(list(texts))
+        return iter(np.array([len(text), ord(text[0])], dtype=float) for text in texts)
+
+    repository._embedding = SimpleNamespace(embed=embed)
+    warm = "cached"
+    repository.document_vectors("alice", [warm], lambda: None)
+    texts = ["a" * size for size in range(30, 0, -1)] + [warm, "bbbbbb", "a" * 20]
+    result = repository.document_vectors("alice", texts, lambda: None)
+    assert result == [[len(text), ord(text[0])] for text in texts]
+    assert len(batches) == 4
+    assert max(map(len, batches[1])) < min(map(len, batches[-1]))
+    assert sum(batch.count(warm) for batch in batches) == 1
+    assert sum(batch.count("a" * 20) for batch in batches) == 1
+
+
 def test_gc_remote_failure_preserves_local_namespace_for_retry(tmp_path, monkeypatch):
     repository = Repository(Settings(_env_file=None, data=tmp_path))
     repository._embedding = SimpleNamespace(
@@ -258,21 +278,33 @@ def test_real_audio_only_mp4_is_rejected_before_audio_model_starts(tmp_path, mon
 def test_new_generation_replays_the_audio_checkpoint_before_transcribing(tmp_path):
     saved = {"id": "a00000", "text": "已有的语音证据", "start_ms": 0, "end_ms": 2000, "source": "ASR"}
     (tmp_path / "audio.wav").write_bytes(b"fixture" * 8)
-    (tmp_path / "asr-progress.json").write_text(json.dumps([saved]), encoding="utf-8")
+    partial = saved | {"id": "a00001", "text": "未完成窗口", "start_ms": 2120, "end_ms": 2300}
+    (tmp_path / "asr-progress.json").write_text(
+        json.dumps({"spans": [saved, partial], "restart_frame": 210, "committed": 1, "language": "zh"}),
+        encoding="utf-8",
+    )
     previews = []
 
     def resume(_, **options):
         assert previews == [saved]
-        assert options["clip_timestamps"] == "2.0"
-        return iter([SimpleNamespace(start=2.0, end=3.0, text="接着识别")]), None
+        assert options["clip_timestamps"] == "2.1"
+        assert options["language"] == "zh"
+        return iter([SimpleNamespace(start=2.12, end=3.0, text="接着识别", seek=210)]), SimpleNamespace(
+            language="zh"
+        )
 
     parser = MediaParser(Settings(_env_file=None, data=tmp_path))
-    parser._asr = SimpleNamespace(transcribe=resume)
+    parser._asr = SimpleNamespace(transcribe=resume, frames_per_second=100)
     lease = SimpleNamespace(ensure=lambda: None, progress=lambda *_: None, preview=previews.extend)
     result = parser.audio(tmp_path / "video.bin", tmp_path, lease, 4)
 
     assert result == previews
     assert [span["id"] for span in result] == ["a00000", "a00001"]
+    assert result[-1]["text"] == "接着识别"
+    parser._asr = SimpleNamespace(
+        transcribe=lambda *_: pytest.fail("a complete audio checkpoint must not run inference")
+    )
+    assert parser.audio(tmp_path / "video.bin", tmp_path, lease, 4) == result
 
 
 def test_audio_progress_uses_bounded_checkpoint_writes_and_saves_the_tail(tmp_path, monkeypatch):
@@ -281,18 +313,21 @@ def test_audio_progress_uses_bounded_checkpoint_writes_and_saves_the_tail(tmp_pa
     save = media.atomic_json
 
     def counted_save(path, spans):
-        writes.append(len(spans))
+        writes.append(len(spans["spans"]))
         save(path, spans)
 
     def preview(spans):
         previews.extend(spans)
-        assert json.loads((tmp_path / "asr-progress.json").read_text(encoding="utf-8")) == previews
+        checkpoint = json.loads((tmp_path / "asr-progress.json").read_text(encoding="utf-8"))
+        assert checkpoint["spans"] == previews
 
     monkeypatch.setattr(media, "atomic_json", counted_save)
     monkeypatch.setattr(media.time, "monotonic", lambda: 1.0)
-    segments = [SimpleNamespace(start=i, end=i + 1, text=f"第{i}句") for i in range(33)]
+    segments = [SimpleNamespace(start=i, end=i + 1, text=f"第{i}句", seek=(i // 4) * 400) for i in range(33)]
     parser = MediaParser(Settings(_env_file=None, data=tmp_path))
-    parser._asr = SimpleNamespace(transcribe=lambda *_, **__: (iter(segments), None))
+    parser._asr = SimpleNamespace(
+        transcribe=lambda *_, **__: (iter(segments), SimpleNamespace(language="zh"))
+    )
     lease = SimpleNamespace(ensure=lambda: None, progress=lambda *_: None, preview=preview)
     result = parser.audio(tmp_path / "video.bin", tmp_path, lease, 33)
 

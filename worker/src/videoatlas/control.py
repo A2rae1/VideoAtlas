@@ -1,4 +1,5 @@
 import threading
+import time
 import uuid
 
 import httpx
@@ -36,6 +37,24 @@ class Control:
         response.raise_for_status()
         return response.json() if response.content else {}
 
+    def complete_ingest(self, job_id: str, body: dict, ensure) -> None:
+        # The same generation can publish once. A lost response may hide a
+        # successful commit, so repeated transport failures leave lease recovery
+        # in charge of an unresolved job instead of marking the import failed.
+        for delay in (0.0, 0.25, 0.5):
+            if delay:
+                time.sleep(delay)
+            ensure()
+            try:
+                self.post(f"jobs/{job_id}/complete", body)
+                return
+            except httpx.TransportError:
+                continue
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code not in {502, 503, 504}:
+                    raise
+        raise LeaseLost("Import publication could not be confirmed")
+
 
 class Lease:
     def __init__(self, control: Control, job: dict, worker: str):
@@ -60,6 +79,9 @@ class Lease:
         return {"worker": self.worker, "generation": self.generation}
 
     def ensure(self):
+        deadline = self.job.get("deadline_at", 0)
+        if deadline and time.time() * 1000 >= deadline:
+            raise LeaseLost("Task deadline reached; the control plane will persist its terminal event")
         if self.lost.is_set() or self.stopped.is_set():
             raise LeaseLost("Execution no longer owns its lease")
 

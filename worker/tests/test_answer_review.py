@@ -8,6 +8,27 @@ from videoatlas.agent import Agent
 from videoatlas.answer_review import ABSTENTION, passages, review_answer
 
 
+@pytest.mark.parametrize('rounds,corrected', [(3, True), (3, False), (7, False)])
+def test_claim_recovery_budget(rounds, corrected):
+    lease = SimpleNamespace(ensure=lambda: None, event=lambda *_: None)
+    agent = Agent(None, None, lease, {})
+    evidence = row('x', text='耗时12秒')
+    def draft(value):
+        return {'content': json.dumps({'answer_type': 'grounded', 'answer': f'耗时{value}秒[1]。',
+                                       'citations': [{'key': 'x', 'quote': evidence['text']}]})}
+    state = {'mode': 'ASK', 'question': '耗时多久？', 'seen': {'x': evidence},
+             'rounds': rounds, 'response': draft(2)}
+    state.update(agent.verify(state))
+    state.update(agent.recover(state))
+    if rounds < 7:
+        assert state['claim_repaired'] and not state['result']
+        state.update(response=draft(12 if corrected else 2), rounds=rounds + 1)
+        state.update(agent.verify(state))
+        state.update(agent.recover(state))
+    assert state['result']['answer_type'] == ('grounded' if corrected else 'insufficient')
+    assert bool(state['result']['citations']) == corrected
+
+
 def row(identity, start=0, **fields):
     return {
         "key": identity,
@@ -175,9 +196,57 @@ def test_resume_after_review_checkpoint_reuses_verdict_without_paid_replay(tmp_p
     )
     with SqliteSaver.from_conn_string(database) as saver:
         graph = resumed.build(saver)
-        graph.update_state(config, {"rounds": 0})
+        assert graph.get_state(config).values['rounds'] == 1
         final = graph.invoke(None, config)
     assert final["result"]["answer_type"] == "grounded" and counts == {"answer": 1, "review": 1}
+
+
+@pytest.mark.parametrize('fixed', [True, False])
+def test_semantic_resume_and_scoped_repair(tmp_path, fixed):
+    from videoatlas.claim_review import POLICY
+
+    source = row('s', text='使用缓存降低延迟')
+    extra = row('t', text='更新后删除缓存')
+    searches, reviews, drafts = [], [], []
+    sources = [{'id': 'a', 'revision': 1, 'kind': 'VIDEO'}]
+
+    def search(owner, course, scope, question, limit):
+        assert (owner, course, scope) == ('u', 'c', sources)
+        searches.append((question, limit))
+        return [extra] if limit == 6 else [source]
+
+    def chat(messages, *args, **kwargs):
+        if messages[0]['content'] == POLICY:
+            reviews.append(1)
+            complete = fixed and len(reviews) == 2
+            return {'content': json.dumps({'claims': ['supported'] * (2 if complete else 1),
+                    'tasks': ['answered', 'answered' if complete else 'missing']})}
+        drafts.append(1)
+        evidence = [source, extra] if fixed and len(drafts) == 2 else [source]
+        return {'content': json.dumps({'answer_type': 'grounded',
+            'answer': '。'.join(r['text'] + f'[{i}]' for i, r in enumerate(evidence, 1)),
+            'citations': [{'key': r['key'], 'quote': r['text']} for r in evidence]})}
+
+    def build(saver):
+        agent = Agent(SimpleNamespace(search=search), SimpleNamespace(chat=chat),
+                      SimpleNamespace(ensure=lambda: None, event=lambda *_: None),
+                      {'owner': 'u', 'course': 'c', 'sources': sources})
+        agent.semantic_enabled = True
+        return agent.build(saver)
+
+    config = {'configurable': {'thread_id': 'semantic-resume'}}
+    db = str(tmp_path / 'semantic.sqlite3')
+    with SqliteSaver.from_conn_string(db) as saver:
+        graph = build(saver)
+        graph.invoke({'mode': 'ASK', 'question': '为何缓存？如何更新？', 'rounds': 0, 'seen': {}},
+                     config, interrupt_after=['assess_claims'])
+        assert graph.get_state(config).next == ('resolve_claims',)
+    with SqliteSaver.from_conn_string(db) as saver:
+        final = build(saver).invoke(None, config)
+    assert searches == [('为何缓存', 3), ('如何更新', 3), ('如何更新', 6)]
+    assert len(reviews) == len(drafts) == final['rounds'] == 2
+    assert final['result']['answer_type'] == ('grounded' if fixed else 'insufficient')
+    assert len(final['result']['citations']) == (2 if fixed else 0)
 
 
 def test_explicit_gap_triggers_recovery_even_with_grounded_label_and_no_paid_review():

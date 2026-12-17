@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager
 
 import httpx
@@ -15,6 +16,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from .config import Settings
 from .elastic import ElasticIndex
 from .evidence import diverse
+from .telemetry import span as trace_span
 
 
 def terms(text: str) -> list[str]:
@@ -31,6 +33,8 @@ class Repository:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._embedding = None
         self._embedding_lock = threading.Lock()
+        self._queries = OrderedDict()
+        self._query_lock = threading.Lock()
         self._qdrant = None
         self._qdrant_lock = threading.Lock()
         self.elastic = (
@@ -100,15 +104,32 @@ class Repository:
             self.load_embedding()
         return next(self._embedding.query_embed(text)).tolist()
 
+    def query_vector(self, owner, query):
+        key = (owner, self.settings.embedding_identity, hashlib.sha256(query.encode()).digest())
+        with self._query_lock:
+            cached = self._queries.get(key)
+            if cached is not None:
+                self._queries.move_to_end(key)
+                return list(cached)
+        vector = self.embed(query)
+        if vector and all(math.isfinite(x) for x in vector):
+            with self._query_lock:
+                self._queries[key] = tuple(vector)
+                self._queries.move_to_end(key)
+                if len(self._queries) > 128:
+                    self._queries.popitem(last=False)
+        return vector
+
     def load_embedding(self):
         if self._embedding is None:
-            from fastembed import TextEmbedding
+            with trace_span("embedding.load", embedding_model=self.settings.embedding_model):
+                from fastembed import TextEmbedding
 
-            self._embedding = TextEmbedding(
-                model_name=self.settings.embedding_model,
-                cache_dir=str(self.settings.data / "models/embedding"),
-                threads=2,
-            )
+                self._embedding = TextEmbedding(
+                    model_name=self.settings.embedding_model,
+                    cache_dir=str(self.settings.data / "models/embedding"),
+                    threads=2,
+                )
 
     def index(self, owner: str, course: str, asset: dict, spans: list[dict], ensure=lambda: None) -> str:
         if not spans and asset.get("kind") != "VIDEO":
@@ -128,7 +149,8 @@ class Repository:
                     self.settings.embedding_identity,
                 ),
             )
-        vectors = self.document_vectors(owner, [span["text"] for span in spans], ensure)
+        with trace_span("index.embedding", index_span_count=len(spans)):
+            vectors = self.document_vectors(owner, [span["text"] for span in spans], ensure)
         for span, vector in zip(spans, vectors, strict=True):
             ensure()
             key = str(
@@ -159,7 +181,7 @@ class Repository:
                 )
             )
         ensure()
-        with self.connect() as db:
+        with trace_span("index.sqlite", index_span_count=len(content)), self.connect() as db:
             db.execute(
                 "DELETE FROM remote_manifest WHERE owner=? AND asset=? AND revision=? AND index_key=?",
                 (owner, asset["id"], asset["revision"], namespace),
@@ -190,7 +212,8 @@ class Repository:
             return "visual-only"
         backend = "local-vector+fts"
         try:
-            self._publish_vectors(content)
+            with trace_span("index.qdrant", index_span_count=len(content)):
+                self._publish_vectors(content)
             with self.connect() as db:
                 db.execute(
                     "INSERT OR IGNORE INTO remote_manifest VALUES('qdrant',?,?,?,?)",
@@ -215,11 +238,14 @@ class Repository:
 
     def document_vectors(self, owner, texts, ensure):
         signature = self.settings.embedding_identity + ":" + importlib.metadata.version("fastembed")
-        result = []
-        for offset in range(0, len(texts), 16):
+        # Group close lengths to reduce tokenizer padding, then restore the
+        # transcript order so each vector stays attached to its original span.
+        ordered = sorted(enumerate(texts), key=lambda item: len(item[1]))
+        result: list[list[float]] = [[] for _ in texts]
+        for offset in range(0, len(ordered), 16):
             ensure()
-            batch = texts[offset : offset + 16]
-            hashes = [hashlib.sha256(text.encode()).hexdigest() for text in batch]
+            batch = ordered[offset : offset + 16]
+            hashes = [hashlib.sha256(text.encode()).hexdigest() for _, text in batch]
             with self._embedding_lock:
                 with self.connect() as db:
                     found = {
@@ -231,13 +257,16 @@ class Repository:
                             [owner, signature] + hashes,
                         )
                     }
-                missing = {key: text for key, text in zip(hashes, batch, strict=True) if key not in found}
+                missing = {
+                    key: text for key, (_, text) in zip(hashes, batch, strict=True) if key not in found
+                }
                 if missing:
                     self.load_embedding()
-                    for key, vector in zip(
-                        missing, self._embedding.embed(list(missing.values()), batch_size=16), strict=True
-                    ):
-                        found[key] = vector.tolist()
+                    with trace_span("embedding.compute", embedding_batch_count=len(missing)):
+                        for key, vector in zip(
+                            missing, self._embedding.embed(list(missing.values()), batch_size=16), strict=True
+                        ):
+                            found[key] = vector.tolist()
                 ensure()
                 now = time.time()
                 with self.connect() as db:
@@ -250,7 +279,8 @@ class Repository:
                             "DELETE FROM embedding_cache WHERE rowid IN (SELECT rowid FROM embedding_cache ORDER BY last_used DESC LIMIT -1 OFFSET ?)",
                             (self.settings.embedding_cache_limit,),
                         )
-            result.extend(found[key] for key in hashes)
+            for (index, _), key in zip(batch, hashes, strict=True):
+                result[index] = found[key]
         return result
 
     def prune_namespaces(self, retained, older_than, ensure=lambda: None):
@@ -447,7 +477,7 @@ class Repository:
             if db.execute("SELECT 1 FROM span WHERE " + sql + " LIMIT 1", args).fetchone() is None:
                 return []
         query_terms = terms(query)
-        vector = self.embed(query)
+        vector = self.query_vector(owner, query)
         if self.elastic and self.remote_ready("elastic", owner, sources):
             try:
                 ranking = self.elastic.rankings(owner, course, sources, query_terms, vector)["rrf"]

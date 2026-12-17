@@ -41,6 +41,7 @@ class VisualEvidenceTest {
     course=(String)library.createCourse(owner,"visual").get("id");asset=Support.id();
     db.update("INSERT INTO asset(id,owner_id,course_id,name,kind,content_hash,object_key,revision,state,created) VALUES(?,?,?,'v.mp4','VIDEO',?,?,1,'READY',?)",
         asset,owner,course,"a".repeat(64),owner+"/"+asset+"/source.mp4",Support.now());
+    db.update("INSERT INTO asset_publication VALUES(?,1,'')", asset);
     var chat=library.createConversation(owner,course,"visual",asset);
     var submitted=jobs.submit(owner,course,asset,(String)chat.get("id"),"ASK",Map.of("question","画面是什么"),Support.id());
     job=(String)submitted.get("id");db.update("UPDATE work_job SET state='READY' WHERE id=?",job);
@@ -107,12 +108,13 @@ class VisualEvidenceTest {
     assertEquals(0,db.queryForObject("SELECT COUNT(*) FROM visual_receipt WHERE job_id=?",Integer.class,job));
   }
 
-  @Test void staleRevisionAndForgedScopeOrPixelsAreRejected() {
+  @Test void unpublishedRevisionAndForgedScopeOrPixelsAreRejected() {
     var wrong=input(1);wrong.put("asset_id",Support.id());
     assertThrows(ResponseStatusException.class,()->visuals.publish(job,"visual-worker",generation,wrong));
     wrong.putAll(input(1));wrong.put("frame_sha","0".repeat(64));
     assertThrows(ResponseStatusException.class,()->visuals.publish(job,"visual-worker",generation,wrong));
     db.update("UPDATE asset SET revision=2 WHERE id=?",asset);
+    db.update("DELETE FROM asset_publication WHERE asset_id=? AND revision=1", asset);
     assertThrows(ResponseStatusException.class,()->publish(1));
   }
 

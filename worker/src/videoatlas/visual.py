@@ -77,6 +77,7 @@ class VisualReader:
                 raise ValueError("Requested frame is outside the actual video duration")
             if missing or not valid:
                 self.storage.download(self.payload["owner"], source, original, self.lease.ensure)
+            if not valid:
                 info = json.loads(
                     run_process(
                         [

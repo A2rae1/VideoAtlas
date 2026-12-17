@@ -7,6 +7,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class LibraryService {
+  private static final String LATEST_REVISION =
+      "(SELECT MAX(published.revision) FROM asset_publication published WHERE published.asset_id=a.id)";
   private final JdbcTemplate db;
 
   public LibraryService(JdbcTemplate db) {
@@ -45,7 +47,8 @@ public class LibraryService {
   public List<Map<String, Object>> assets(String owner, String course) {
     course(owner, course);
     return db.queryForList(
-        "SELECT * FROM asset WHERE course_id=? AND owner_id=? ORDER BY created", course, owner);
+        "SELECT a.*, " + LATEST_REVISION + " AS published_revision FROM asset a"
+            + " WHERE a.course_id=? AND a.owner_id=? ORDER BY a.created", course, owner);
   }
 
   public List<Map<String, Object>> conversations(String owner, String course) {
@@ -85,8 +88,14 @@ public class LibraryService {
 
   public List<Map<String, Object>> spans(String owner, String asset, Integer revision) {
     var row = asset(owner, asset);
-    int selected = revision == null ? ((Number) row.get("revision")).intValue() : revision;
-    if (selected < 1 || selected > ((Number) row.get("revision")).intValue()) Support.missing();
+    Integer selected = revision;
+    if (selected == null) {
+      selected = db.queryForObject(
+          "SELECT MAX(revision) FROM asset_publication WHERE asset_id=?", Integer.class, asset);
+      if (selected == null) return List.of();
+    } else if (selected < 1 || selected > ((Number) row.get("revision")).intValue()) {
+      Support.missing();
+    }
     return db.queryForList(
         "SELECT * FROM evidence_span WHERE asset_id=? AND revision=? ORDER BY"
             + " start_ms,page_no,span_id",
@@ -158,16 +167,18 @@ public class LibraryService {
   public List<Map<String, Object>> sourceManifest(
       String owner, String course, String asset, boolean readyOnly) {
     course(owner, course);
-    String sql =
-        "SELECT"
-            + " id,name,kind,object_key,content_hash,byte_size,revision,state,index_key,parser_fingerprint,embedding_model"
-            + " FROM asset WHERE owner_id=? AND course_id=?";
+    String version = readyOnly ? "p.revision, 'READY' AS state, p.index_key" : "a.revision, a.state, a.index_key";
+    String sql = "SELECT a.id,a.name,a.kind,a.object_key,a.content_hash,a.byte_size,"
+        + version + ",a.parser_fingerprint,a.embedding_model FROM asset a";
+    if (readyOnly) {
+      sql += " JOIN asset_publication p ON p.asset_id=a.id AND p.revision=" + LATEST_REVISION;
+    }
+    sql += " WHERE a.owner_id=? AND a.course_id=?";
     var args = new ArrayList<Object>(List.of(owner, course));
     if (asset != null && !asset.isBlank()) {
-      sql += " AND id=?";
+      sql += " AND a.id=?";
       args.add(asset);
     }
-    if (readyOnly) sql += " AND state='READY'";
-    return db.queryForList(sql + " ORDER BY id", args.toArray());
+    return db.queryForList(sql + " ORDER BY a.id", args.toArray());
   }
 }

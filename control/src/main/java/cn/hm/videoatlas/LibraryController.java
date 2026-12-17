@@ -117,6 +117,12 @@ public class LibraryController {
     return previews.get(jwt.getSubject(),id);
   }
 
+  @GetMapping("/assets/{id}/preview/search")
+  public Object searchPreview(@AuthenticationPrincipal Jwt jwt, @PathVariable String id,
+      @RequestParam String q) {
+    return previews.search(jwt.getSubject(),id,q);
+  }
+
   @PostMapping("/assets/{id}/corrections")
   public Object correct(
       @AuthenticationPrincipal Jwt jwt,

@@ -6,6 +6,11 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from .answer_review import ABSTENTION, declares_gap, passages, review_answer
+from .claim_check import claim_checks
+from .claim_review import assess
+from .comparison import POLICY as COMPARISON_POLICY
+from .comparison import applies as comparison_applies
+from .comparison import parse_plan
 from .evidence import diverse, resolve
 from .repository import Repository, terms
 from .skill_router import TOOL_NAMES, instructions, route
@@ -113,6 +118,10 @@ SYSTEM += """\n画面答疑只回答所问的可见要点，不扩写器械部�
 SYSTEM += """\n用户只问指定单帧的可见细节时，只能用该时刻的原图作事实证据，不用其他时间的转写或OCR代答。同时问画面和旁白时分别取证，不把旁白描述当画面事实。看不清就说明该帧无法确认，可建议另一时刻或更清晰画面；不要再要求用户提供已经给出的时间点。"""
 
 
+SYSTEM += """\n多轮追问先按原文回答与这次提问措辞直接对应的事实。区分“影响某个结果”“具备某个条件”和“明确提高某个结果”，每项事实只陈述摘录能支持的强度。点名多份材料时分别指出各自关系。"""
+SYSTEM += """\n同组字幕可按时间连读以恢复主语和谓语。列举实体时，从实际陈述该动作或关系的句子提取成员，独立相邻句中的名词不属于该列表。"""
+
+
 def requested_range(question):
     match = re.search(r"(?<![\d:])(\d{1,3}):([0-5]\d)\s*[-–—~～至到]\s*(\d{1,3}):([0-5]\d)(?!\d|:)", question)
     if not match:
@@ -167,12 +176,98 @@ def citation_excerpts(row, question):
     return excerpts
 
 
-def offered_excerpts(entries):
-    return {
+def offered_excerpts(entries, groups=()):
+    offers = {
         excerpt["id"]: {"key": excerpt.get("key", item["key"]), "quote": excerpt["text"]}
         for item in entries
         for excerpt in item["excerpts"]
     }
+    for group in groups:
+        offers[group["id"]] = {
+            "parts": [{"key": item["key"], "quote": item["text"]} for item in group["excerpts"]]
+        }
+    return offers
+
+
+def adjacent_evidence_groups(entries, seen, priority, prior_offers=None):
+    excerpts = [excerpt for entry in entries for excerpt in entry["excerpts"]]
+    excerpts.extend(
+        {"id": identity, "key": offer["key"], "text": offer["quote"]}
+        for identity, offer in (prior_offers or {}).items()
+        if offer.get("key") in seen
+    )
+    sequences = {}
+    for excerpt in excerpts:
+        row = seen[excerpt["key"]]
+        if row.get("source") not in {"ASR", "SUBTITLE"} or excerpt["text"] != row["text"]:
+            continue
+        if row.get("start_ms") is None or row.get("end_ms") is None:
+            continue
+        signature = tuple(row.get(field) for field in ("asset_id", "revision", "source"))
+        sequences.setdefault(signature, {})[row["key"]] = excerpt
+    groups = []
+    for sequence in sequences.values():
+        keys = sorted(sequence, key=lambda key: seen[key]["start_ms"])
+        for left, right in zip(keys, keys[1:], strict=False):
+            if not 0 <= seen[right]["start_ms"] - seen[left]["end_ms"] <= 1500:
+                continue
+            left_text = sequence[left]["text"].rstrip()
+            continuity = not left_text.endswith((".", "?", "!", "。", "？", "！"))
+            parts = [sequence[left], sequence[right]]
+            connects_to_context = any(
+                re.match(
+                    r"(?:this\b|these\b|that\b|such\b|therefore\b|which\b|这|因此|所以|由此|从而)",
+                    part["text"],
+                    re.I,
+                )
+                for part in parts
+            )
+            order = (connects_to_context, continuity, max(priority.get(left, 0), priority.get(right, 0)))
+            key = hashlib.sha256("|".join(item["id"] for item in parts).encode()).hexdigest()[:16]
+            groups.append(
+                (order, {"id": "group-" + key, "asset_id": seen[left]["asset_id"], "excerpts": parts})
+            )
+    return [group for _, group in sorted(groups, key=lambda row: row[0], reverse=True)[:6]]
+
+
+def expand_citation_groups(answer, citations):
+    if not isinstance(answer, str) or set(source_numbers(answer)) != set(range(1, len(citations) + 1)):
+        raise ValueError("Every citation must be referenced by a numbered marker in the answer prose")
+    expanded = []
+    markers = {}
+    for number, citation in enumerate(citations, 1):
+        parts = citation.get("parts", [citation])
+        markers[number] = "".join(
+            f"[{index}]" for index in range(len(expanded) + 1, len(expanded) + len(parts) + 1)
+        )
+        expanded.extend(parts)
+    rewritten = re.sub(
+        r"```.*?```|`[^`]*`|\[(\d+)\]",
+        lambda match: markers[int(match[1])] if match[1] else match[0],
+        answer,
+        flags=re.S,
+    )
+    return rewritten, expanded
+
+
+def adjacent_caption_fragments(previous, following):
+    gap = following["start_ms"] - previous["end_ms"]
+    return 0 <= gap <= 1500 and (
+        not previous["text"].rstrip().endswith((".", "?", "!", "。", "？", "！"))
+        or bool(
+            re.match(
+                r"(?i)^(?:like\b|such as\b|for example\b|even (?:in|when|with)\b|例如|比如)",
+                following["text"].strip(),
+            )
+        )
+    )
+
+
+def context_excerpts(hit, question, neighbors):
+    members = [hit, *neighbors]
+    if hit.get("source") in {"ASR", "SUBTITLE"}:
+        members.sort(key=lambda row: row.get("start_ms") or 0)
+    return [excerpt for row in members for excerpt in citation_excerpts(row, question)]
 
 
 def tool_evidence(hits, question, source_types):
@@ -180,9 +275,7 @@ def tool_evidence(hits, question, source_types):
     for hit in hits[:8]:
         item = {key: hit.get(key) for key in ("key", "asset_name", "source", "start_ms", "end_ms", "page")}
         item["asset_kind"] = source_types.get(hit["asset_id"])
-        item["excerpts"] = citation_excerpts(hit, question)
-        for neighbor in hit.get("_neighbors", []):
-            item["excerpts"].extend(citation_excerpts(neighbor, question))
+        item["excerpts"] = context_excerpts(hit, question, hit.get("_neighbors", []))
         if len(json.dumps(entries + [item], ensure_ascii=False).encode()) > 6000:
             break
         entries.append(item)
@@ -195,6 +288,7 @@ class State(TypedDict, total=False):
     history: list
     cycle: list
     seen: dict
+    evidence_priority: dict[str, int]
     rounds: int
     result: dict
     response: dict
@@ -202,9 +296,15 @@ class State(TypedDict, total=False):
     coverage_checked: bool
     review_checked: bool
     review_applied: bool
+    claim_repaired: bool
+    claim_audit: list[dict]
+    task_plan: list[dict]
+    semantic_verdict: dict
+    semantic_retry: bool
     review: dict
     citation_offers: dict
     visual_frames: dict
+    comparison: list[dict]
 
 
 def source_numbers(text: str) -> list[int]:
@@ -278,6 +378,47 @@ def validate_result(result: dict, seen: dict, visual_frames=None) -> dict:
     return result
 
 
+def direct_transcript(repo, payload):
+    sources = payload.get("sources", [])
+    if payload.get("mode", "ASK") != "ASK" or payload.get("history") or len(sources) != 1:
+        return None
+    match = re.fullmatch(
+        r"(?:请问|请给出|请显示)?\s*(?:第([0-9]{1,4})秒|([0-9]{1,3})[:：]([0-5][0-9]))"
+        r"\s*(?:处|时)?的?(字幕|转写)(?:原文|内容)?(?:是什么|写了什么)?[？?。]?",
+        (payload.get("question") or "").strip(),
+    )
+    if not match:
+        return None
+    seconds, minutes, remainder, label = match.groups()
+    at = int(seconds) if seconds else int(minutes) * 60 + int(remainder)
+    kind = "SUBTITLE" if label == "字幕" else "ASR"
+    rows = repo.timeline(
+        payload["owner"], payload["course"], sources, at * 1000, at * 1000 + 1, source=kind, limit=2
+    )
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    text = row["text"]
+    if (
+        row["asset_id"] != sources[0]["id"]
+        or row["revision"] != sources[0]["revision"]
+        or row["source"] != kind
+        or not text.strip()
+        or len(text) > 120
+        or source_numbers(text)
+        or not row["start_ms"] <= at * 1000 < row["end_ms"]
+    ):
+        return None
+    return validate_result(
+        {
+            "title": f"第{at}秒的{label}",
+            "answer": f"{label}原文：「{text}」[1]",
+            "citations": [{"key": row["key"], "quote": text}],
+        },
+        {row["key"]: row},
+    )
+
+
 class Agent:
     def __init__(
         self,
@@ -288,6 +429,8 @@ class Agent:
         context_policy="routed",
         review_enabled=False,
         visual_reader=None,
+        comparison_enabled=True,
+        evidence_groups_enabled=False,
     ):
         self.repo, self.model, self.lease, self.payload = repository, model, lease, payload
         self.skill = route(payload.get("mode", "ASK"), bool(payload.get("history")))
@@ -296,6 +439,9 @@ class Agent:
         self.source_coverage = None
         self.review_enabled = review_enabled
         self.visual_reader = visual_reader
+        self.comparison_enabled = comparison_enabled
+        self.semantic_enabled = False
+        self.evidence_groups_enabled = evidence_groups_enabled
         if not visual_reader:
             self.active_tools = self.active_tools - {"read_video_frames"}
 
@@ -305,18 +451,28 @@ class Agent:
 
     def build(self, checkpointer):
         graph = StateGraph(State)
+        graph.add_node("plan_tasks", self.plan_tasks)
+        graph.add_node("prepare_comparison", self.prepare_comparison)
         graph.add_node("reason", self.reason)
         graph.add_node("tools", self.tools)
         graph.add_node("verify", self.verify)
         graph.add_node("review", self.review)
         graph.add_node("recover", self.recover)
-        graph.add_edge(START, "reason")
+        graph.add_conditional_edges(
+            START, lambda state: "prepare_comparison" if self.comparison_request(state) else "plan_tasks"
+        )
+        graph.add_edge("plan_tasks", "reason")
+        graph.add_edge("prepare_comparison", "reason")
         graph.add_conditional_edges(
             "reason", lambda s: "tools" if s["response"].get("tool_calls") else "verify"
         )
         graph.add_edge("tools", "reason")
         graph.add_conditional_edges("verify", lambda s: "recover" if s.get("result") else "reason")
         graph.add_edge("review", "recover")
+        graph.add_node('assess_claims', self.assess_claims)
+        graph.add_node('resolve_claims', self.resolve_claims)
+        graph.add_edge('assess_claims', 'resolve_claims')
+        graph.add_conditional_edges('resolve_claims', lambda s: END if s.get('result') else 'reason')
         graph.add_conditional_edges(
             "recover",
             lambda s: (
@@ -324,10 +480,134 @@ class Agent:
                 if not s.get("result")
                 else "review"
                 if self.review_enabled and s.get("mode") == "ASK" and not s.get("review_checked")
+                else 'assess_claims'
+                if self.semantic_enabled and s.get('mode') == 'ASK' and s['result'].get('citations')
+                and not any(c.get('source') == 'VISUAL' for c in s['result']['citations'])
                 else END
             ),
         )
         return graph.compile(checkpointer=checkpointer)
+
+    def assess_claims(self, state: State) -> dict:
+        self.lease.ensure()
+        tasks = state.get('task_plan') or state.get('comparison') or []
+        verdict = assess(self.model, state['question'], state['claim_audit'],
+                         state['result']['citations'], tasks)
+        self.lease.ensure()
+        self.lease.event('tool', {'name': 'semantic_verdict', **verdict})
+        return {'semantic_verdict': verdict}
+
+    def resolve_claims(self, state: State) -> dict:
+        verdict = state['semantic_verdict']
+        parts = state.get('task_plan') or state.get('comparison') or [{'question': state['question']}]
+        missing = [part for part, label in zip(parts, verdict['tasks'], strict=True)
+                   if label == 'missing' or (label == 'partial' and state['result']['answer_type'] == 'grounded')]
+        bad = [(item['claim'][:100], label) for item, label in zip(
+            state['claim_audit'], verdict['claims'], strict=True
+        )
+               if label in ('unsupported', 'contradicted')]
+        if verdict['valid'] and not missing and not bad:
+            return {'error': ''}
+        if state.get('semantic_retry') or state['rounds'] >= 7:
+            return {'result': validate_result({'answer': abstention(state['question']),
+                    'answer_type': 'insufficient', 'citations': [], 'questions': []}, {}), 'error': ''}
+        seen = dict(state['seen'])
+        priority = dict(state.get('evidence_priority', {}))
+        targets = missing or ([{'question': state['question']}] if any(
+            label == 'unsupported' for _, label in bad) else [])
+        if requested_range(state['question']) is None and requested_frame(state['question']) is None:
+            owner, course, sources = self.scope()
+            for target in targets[:4]:
+                self.lease.ensure()
+                scope = [s for s in sources if s['id'] == target['source_id']] if 'source_id' in target else sources
+                if not scope:
+                    continue
+                hits = self.repo.search(owner, course, scope, target['question'], 6)[:6]
+                for hit in hits:
+                    priority[hit['key']] = 6 if hit['key'] not in seen else 4
+                    seen[hit['key']] = hit
+                self.lease.event('tool', {'name': 'targeted_search', 'hits': len(hits)})
+        error = ('按引文纠正矛盾或删除无依据事实，逐项说明缺口；缺证标partial。'
+                 + str(bad[:4]) + '漏答：' + str([p['question'] for p in missing]))
+        if not verdict['valid']:
+            error = '审查格式无效，请简明重述，每句事实紧跟对应引用，逐项回答。'
+        return {'semantic_retry': True, 'result': {}, 'cycle': [], 'error': error[:800],
+                'seen': seen, 'evidence_priority': priority}
+
+    def plan_tasks(self, state: State) -> dict:
+        question = state['question']
+        if (state.get('mode') != 'ASK' or requested_range(question) is not None
+                or requested_frame(question) is not None
+                or re.search(r'画面|截图|原图|screen(?:shot)?|frame', question, re.I)):
+            return {}
+        parts = list(dict.fromkeys(part.strip() for part in re.split(
+            r'[？?；;\n]+|[，,]\s*(?=如何|为什么|怎么|哪些|是否|什么时候|what\b|why\b|how\b)',
+            question, flags=re.I) if part.strip()))
+        if not 2 <= len(parts) <= 4 or any(len(part) > 240 for part in parts):
+            return {}
+        tasks, seen, priority = [], {}, {}
+        for number, part in enumerate(parts, 1):
+            self.lease.ensure()
+            hits = self.repo.search(*self.scope(), part, 3)[:3]
+            keys = [row['key'] for row in hits]
+            tasks.append({'id': number, 'question': part, 'candidates': keys})
+            for rank, row in enumerate(hits):
+                seen[row['key']] = row
+                priority[row['key']] = max(priority.get(row['key'], 0), 3 - rank)
+            self.lease.event('tool', {'name': 'task_search', 'part': number, 'hits': len(keys)})
+        return {'task_plan': tasks, 'seen': seen, 'evidence_priority': priority}
+
+    def comparison_request(self, state: State) -> bool:
+        question = state["question"]
+        return (
+            self.comparison_enabled
+            and state.get("mode") == "ASK"
+            and requested_range(question) is None
+            and requested_frame(question) is None
+            and not re.search(r"画面|截图|原图|screen(?:shot)?|frame", question, re.I)
+            and comparison_applies(question, self.payload.get("sources", []))
+        )
+
+    def prepare_comparison(self, state: State) -> dict:
+        owner, course, sources = self.scope()
+        self.lease.ensure()
+        response = self.model.chat(
+            [
+                {"role": "system", "content": COMPARISON_POLICY},
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "question": state["question"],
+                            "sources": [
+                                {"id": s["id"], "name": s.get("name", "")[:160], "kind": s.get("kind")}
+                                for s in sources
+                            ],
+                        },
+                        ensure_ascii=False,
+                    ),
+                },
+            ]
+        )
+        try:
+            plan = parse_plan(response.get("content", ""), sources)
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+            self.lease.event("tool", {"name": "comparison_plan", "valid": False})
+            return {}
+        by_id = {source["id"]: source for source in sources}
+        seen, priority = {}, {}
+        for part in plan:
+            self.lease.ensure()
+            source = by_id[part["source_id"]]
+            hits = self.with_neighbors(self.repo.search(owner, course, [source], part["question"], 4))
+            for rank, hit in enumerate(hits):
+                seen.update((neighbor["key"], neighbor) for neighbor in hit.get("_neighbors", []))
+                seen[hit["key"]] = hit
+                priority[hit["key"]] = 4 - rank
+            self.lease.event(
+                "tool", {"name": "comparison_retrieve", "source_id": source["id"], "hits": len(hits)}
+            )
+        return {"comparison": plan, "seen": seen, "evidence_priority": priority}
 
     def reason(self, state: State) -> dict:
         self.lease.ensure()
@@ -345,8 +625,12 @@ class Agent:
             seen.update((row["key"], row) for row in timeline)
             self.lease.event("tool", {"name": "timeline_context", "hits": len(timeline), "valid": True})
         types = {source["id"]: source.get("kind") for source in self.payload.get("sources", [])}
-        selected = diverse(list(seen.values())[::-1], 12)
-        # Select by recency/relevance, then display each source in reading order.
+        comparison = {part["source_id"]: part["question"] for part in state.get("comparison", [])}
+        priority = state.get("evidence_priority", {})
+        ranked = sorted(reversed(seen.values()), key=lambda row: priority.get(row["key"], 0), reverse=True)
+        selected = diverse(ranked, 12)
+        # Remove lower-priority evidence first; reading order is for display only.
+        retention_order = {row["key"]: i for i, row in enumerate(selected)}
         selected.sort(
             key=lambda row: (
                 row.get("asset_id", ""),
@@ -358,13 +642,20 @@ class Agent:
         brief = [
             {
                 "key": row["key"],
-                "excerpts": citation_excerpts(row, state["question"]),
+                "excerpts": context_excerpts(
+                    row,
+                    comparison.get(row["asset_id"], state["question"]),
+                    [member for member in row.get("_neighbors", []) if member["key"] in seen]
+                    if priority.get(row["key"])
+                    else [],
+                ),
                 "asset_name": row.get("asset_name"),
                 "asset_kind": types.get(row.get("asset_id")),
                 "source": row.get("source"),
                 "start_ms": row.get("start_ms"),
                 "end_ms": row.get("end_ms"),
             }
+            | ({"asset_id": row["asset_id"]} if comparison else {})
             for row in selected
         ]
         task = {
@@ -383,6 +674,14 @@ class Agent:
             ],
             "visual_frames": list(state.get("visual_frames", {}).values()),
         }
+        if state.get('task_plan'):
+            task['subquestions'] = [{'id': t['id'], 'question': t['question']} for t in state['task_plan']]
+            task['coverage_instruction'] = '逐项作答并在每项结论后标引文。无依据的项明确指出缺口，不得猜测。'
+        if comparison:
+            task["comparison_parts"] = state["comparison"]
+            task["comparison_instruction"] = (
+                "逐项根据该项source_id的证据回答，分别引用。若有多种有依据的解释，说明用户问句的歧义。"
+            )
         messages = [
             {"role": "system", "content": SYSTEM + "\n" + instructions(self.skill, self.context_policy)},
             {"role": "user", "content": json.dumps(task, ensure_ascii=False)},
@@ -400,8 +699,33 @@ class Agent:
             task["history"].pop()
             messages[1]["content"] = json.dumps(task, ensure_ascii=False)
         while len(json.dumps(messages, ensure_ascii=False).encode()) > 12000 and task["retrieved"]:
-            task["retrieved"].pop(0)
+            weakest = max(
+                range(len(task["retrieved"])), key=lambda i: retention_order[task["retrieved"][i]["key"]]
+            )
+            task["retrieved"].pop(weakest)
             messages[1]["content"] = json.dumps(task, ensure_ascii=False)
+        groups = []
+        if (
+            self.evidence_groups_enabled
+            and state["mode"] == "ASK"
+            and rounds >= 4
+            and not interval
+            and requested_frame(state["question"]) is None
+            and not state.get("visual_frames")
+        ):
+            groups = adjacent_evidence_groups(task["retrieved"], seen, priority, state.get("citation_offers"))
+            if groups:
+                task["evidence_groups"] = groups
+                task["evidence_group_instruction"] = (
+                    "evidence_groups 的摘录是同一资料按时间连续的原文。回答原因、指代和跨句事实时先把组内摘录一起读完。"
+                    "结论需要多条相邻摘录才完整时，可把 group 的 id 用作一条引用。单条证据足够时用原摘录 id。"
+                )
+                while groups:
+                    content = json.dumps(task, ensure_ascii=False)
+                    if len(content.encode()) - len(messages[1]["content"].encode()) <= 2400:
+                        messages[1]["content"] = content
+                        break
+                    groups.pop()
         if state.get("visual_frames"):
             parts = []
             for frame in state["visual_frames"].values():
@@ -429,7 +753,7 @@ class Agent:
             finalize=rounds >= 4,
         )
         offers = dict(state.get("citation_offers", {}))
-        offers.update(offered_excerpts(task["retrieved"]))
+        offers.update(offered_excerpts(task["retrieved"], groups))
         offers.update({identity: {"frame_id": identity} for identity in state.get("visual_frames", {})})
         return {"response": response, "rounds": rounds, "seen": seen, "citation_offers": offers}
 
@@ -458,13 +782,15 @@ class Agent:
         for hit in hits[:6]:
             hit = dict(hit)
             expanded.append(hit)
-            if hit.get("source") != "ASR" or hit.get("start_ms") is None:
+            source = hit.get("source")
+            if source not in {"ASR", "SUBTITLE"} or hit.get("start_ms") is None:
                 continue
             sources = [source for source in self.scope()[2] if source["id"] == hit["asset_id"]]
             start, end = hit["start_ms"], hit.get("end_ms", hit["start_ms"])
             owner, course, _ = self.scope()
+            radius = 8500 if source == "SUBTITLE" else 4000
             nearby = self.repo.timeline(
-                owner, course, sources, max(0, start - 4000), end + 4000, source="ASR"
+                owner, course, sources, max(0, start - radius), end + radius, source=source
             )
             nearby = [row for row in nearby if row["key"] != hit["key"]]
             before = sorted(
@@ -475,6 +801,21 @@ class Agent:
             after = sorted(
                 (row for row in nearby if row["start_ms"] >= start), key=lambda row: row["start_ms"]
             )
+            if source == "SUBTITLE":
+                neighbors = []
+                previous = following = hit
+                for row in before[:2]:
+                    if not adjacent_caption_fragments(row, previous):
+                        break
+                    neighbors.append(row)
+                    previous = row
+                for row in after[:2]:
+                    if not adjacent_caption_fragments(following, row):
+                        break
+                    neighbors.append(row)
+                    following = row
+                hit["_neighbors"] = neighbors
+                continue
             # Keep surrounding sentences with their primary hit, including the
             # fifth/sixth hit, rather than spending the last two global slots on
             # neighbors of only the first two hits.
@@ -563,8 +904,8 @@ class Agent:
             {row["key"]: row for identity in dict.fromkeys(selected) for row in choices[identity]}.values()
         )
         for row in new:
-            seen.pop(row["key"], None)
-            seen[row["key"]] = row
+            previous = seen.pop(row["key"], {})
+            seen[row["key"]] = row | {"_neighbors": previous.get("_neighbors", [])}
         self.lease.event(
             "tool", {"name": "coverage_retry", "candidates": len(snippets), "hits": len(new), "valid": True}
         )
@@ -572,6 +913,7 @@ class Agent:
 
     def tools(self, state: State) -> dict:
         seen = dict(state.get("seen", {}))
+        priority = dict(state.get("evidence_priority", {}))
         offers = dict(state.get("citation_offers", {}))
         frames = dict(state.get("visual_frames", {}))
         cycle = [state["response"]]
@@ -664,6 +1006,12 @@ class Agent:
                 output = tool_evidence(hits, state["question"], source_types)
                 offers.update(offered_excerpts(output))
                 hits = hits[: len(output)]
+                if name in {"read_evidence", "search_evidence"}:
+                    direct_read = name == "read_evidence"
+                    strength = 2 if direct_read else 1
+                    for hit in hits if direct_read else hits[:2]:
+                        key = hit["key"]
+                        priority[key] = max(strength, priority.get(key, 0))
                 for hit in hits:
                     for neighbor in hit.get("_neighbors", []):
                         seen.pop(neighbor["key"], None)
@@ -693,7 +1041,14 @@ class Agent:
                 content = json.dumps({"error": str(error)})
                 self.lease.event("tool", {"name": name, "valid": False, "error": str(error)[:200]})
             cycle.append({"role": "tool", "tool_call_id": call["id"], "content": content})
-        return {"seen": seen, "cycle": cycle, "error": "", "citation_offers": offers, "visual_frames": frames}
+        return {
+            "seen": seen,
+            "evidence_priority": priority,
+            "cycle": cycle,
+            "error": "",
+            "citation_offers": offers,
+            "visual_frames": frames,
+        }
 
     def verify(self, state: State) -> dict:
         self.lease.ensure()
@@ -707,7 +1062,7 @@ class Agent:
             if isinstance(draft, dict) and isinstance(draft.get("citations"), list):
                 citations = []
                 for citation in draft["citations"]:
-                    if not isinstance(citation, dict):
+                    if not isinstance(citation, dict) or "parts" in citation:
                         raise ValueError("Each citation must be an object")
                     if isinstance(citation, dict) and "id" in citation:
                         identity = citation["id"]
@@ -715,6 +1070,8 @@ class Agent:
                             raise ValueError("Citation ID must be one of the offered excerpt IDs")
                         citation = state["citation_offers"][identity]
                     citations.append(citation)
+                if any("parts" in citation for citation in citations):
+                    draft["answer"], citations = expand_citation_groups(draft.get("answer"), citations)
                 draft["citations"] = citations
             if state.get("mode") == "ASK" and draft.get("answer_type") == "insufficient":
                 if (
@@ -756,6 +1113,11 @@ class Agent:
             result = self.skill.validate(
                 validate_result(draft, state.get("seen", {}), state.get("visual_frames", {}))
             )
+            if state.get("comparison") and result["answer_type"] == "grounded":
+                expected = {part["source_id"] for part in state["comparison"]}
+                actual = {citation.get("asset_id") for citation in result["citations"]}
+                if not expected.issubset(actual):
+                    raise ValueError("比较结论需引用每份指定资料；若一项证据不足，标partial并指出哪项。")
             return {"result": result, "error": ""}
         except (ValueError, TypeError, KeyError) as error:
             self.lease.event(
@@ -780,6 +1142,24 @@ class Agent:
         gap = result["answer_type"] == "grounded" and declares_gap(result["answer"])
         review = state.get("review") if not state.get("review_applied") else None
         update = {"review_applied": True} if review else {}
+        if state.get("mode") == "ASK" and result.get("citations"):
+            checks = claim_checks(result)
+            update["claim_audit"] = checks
+            gaps = [item for item in checks if item["status"] == "quantity_gap"]
+            if gaps:
+                retry = not state.get("claim_repaired") and state.get("rounds", 0) < 7
+                self.lease.event("tool", {"name": "claim_check", "gaps": len(gaps), "retry": retry})
+                if retry:
+                    targets = [(item["refs"], item["missing"][:4]) for item in gaps[:6]]
+                    return update | {
+                        "claim_repaired": True, "result": {}, "cycle": [],
+                        "error": "这些引文未直接给出对应数值，按原问题范围补查并重新引用；"
+                        "没有依据则删除该数值，明确缺口。引文编号和缺失值：" + str(targets)[:480],
+                    }
+                return update | {"result": validate_result({
+                    "answer": "引用片段不足以核实回答中的数值，请提供更具体的资料或时间范围。",
+                    "answer_type": "insufficient", "citations": [], "questions": [],
+                }, {}), "error": "", "review_checked": True}
         if (
             (
                 gap

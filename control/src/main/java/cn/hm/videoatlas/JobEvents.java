@@ -17,6 +17,29 @@ public class JobEvents {
   // two-thread polling lane. Admission bounds both tasks and platform threads.
   private final ScheduledThreadPoolExecutor scheduler = new ScheduledThreadPoolExecutor(MAX_STREAMS);
   private final Semaphore slots = new Semaphore(MAX_STREAMS);
+  private record Position(String owner, String job, long after) {}
+  record Page(boolean terminal, java.util.List<java.util.Map<String,Object>> rows) {}
+  private final ConcurrentMap<Position, CompletableFuture<Page>> reads = new ConcurrentHashMap<>();
+
+  Page poll(String owner, String id, long after) throws InterruptedException, ExecutionException {
+    var key = new Position(owner, id, after);
+    var pending = new CompletableFuture<Page>();
+    var existing = reads.putIfAbsent(key, pending);
+    if (existing != null) return existing.get();
+    try {
+      // Terminal state and its last event commit together. Always read state first.
+      var state = jobs.get(owner, id).get("state");
+      var rows = jobs.events(owner, id, after);
+      var page = new Page(java.util.Set.of("SUCCEEDED", "FAILED", "CANCELLED").contains(state), rows);
+      pending.complete(page);
+      return page;
+    } catch (RuntimeException | Error failure) {
+      pending.completeExceptionally(failure);
+      throw failure;
+    } finally {
+      reads.remove(key, pending);
+    }
+  }
 
   public JobEvents(JobService jobs, Support codec) {
     this.jobs = jobs;
@@ -38,10 +61,8 @@ public class JobEvents {
             () -> {
               if (!session.begin()) return;
               try {
-                // Read state first: terminal state and its final event commit in the
-                // same transaction. Finish only after draining a short final page.
-                var job = jobs.get(owner, id);
-                var batch = jobs.events(owner, id, cursor.get());
+                var page = poll(owner, id, cursor.get());
+                var batch = page.rows();
                 for (var row : batch) {
                   var body = new java.util.LinkedHashMap<>(codec.object((String) row.get("body")));
                   body.put("generation", row.get("generation"));
@@ -52,8 +73,7 @@ public class JobEvents {
                           .data(body));
                   cursor.set(((Number) row.get("seq")).longValue());
                 }
-                if (java.util.Set.of("SUCCEEDED", "FAILED", "CANCELLED")
-                    .contains(job.get("state")) && batch.size() < JobService.EVENT_PAGE_SIZE) {
+                if (page.terminal() && batch.size() < JobService.EVENT_PAGE_SIZE) {
                   session.stop();
                   stream.complete();
                 }

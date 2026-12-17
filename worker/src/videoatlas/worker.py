@@ -11,8 +11,10 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from .agent import SYSTEM, Agent
+from .agent import SYSTEM, Agent, direct_transcript
+from .answer_cache import AnswerCache, answer_key
 from .answer_review import POLICY as REVIEW_POLICY
+from .comparison import POLICY as COMPARISON_POLICY
 from .config import Settings, load
 from .control import Control, Lease, LeaseLost, SourceChanged
 from .files import atomic_json
@@ -83,6 +85,7 @@ class Worker:
         self.identity = "native-" + uuid.uuid4().hex[:20]
         self.stop = threading.Event()
         self.model_gate = ModelGate(settings.model_workers)
+        self.answers = AnswerCache()
         self.receipts = UsageReceipts.for_control(settings.data, settings.control_url)
         self.last_gc = 0.0
         self.threads = [threading.Thread(target=self.loop, args=(["INGEST"],), daemon=True, name="media")]
@@ -145,10 +148,10 @@ class Worker:
                 atomic_json(
                     complete, {"digest": hashlib.sha256(serialized.encode()).hexdigest(), "spans": raw}
                 )
-                # Reclaim before embedding/index publication, which can also fail.
-                cleanup_media(directory)
             else:
                 lease.event("status", {"stage": "复用已有语音与画面解析", "progress": 60})
+            # Also finish reclamation if an earlier worker stopped just after saving raw.json.
+            cleanup_media(directory)
             corrections = payload.get("corrections", [])
             changes = {
                 row["span_id"]: row["text_body"]
@@ -182,6 +185,11 @@ class Worker:
 
     def reason(self, payload: dict, job: dict, lease: Lease) -> dict:
         lease.progress("检索与整理视频证据", 20)
+        if job["kind"] == "ASK" and not self.settings.answer_review_enabled:
+            direct = direct_transcript(self.repo, payload)
+            if direct is not None:
+                lease.ensure()
+                return direct
         model = ObservedModel(
             Model(self.settings, lease, self.model_gate, job["kind"] == "ASK", self.receipts)
         )
@@ -208,24 +216,33 @@ class Worker:
             payload,
             context_policy=self.settings.skill_context_policy,
             review_enabled=self.settings.answer_review_enabled,
+            comparison_enabled=self.settings.comparison_evidence,
+            evidence_groups_enabled=self.settings.evidence_groups,
             visual_reader=VisualReader(self.settings, self.storage, lease, payload)
             if job["kind"] == "ASK"
             else None,
         )
+        agent.semantic_enabled = getattr(self.settings, 'semantic_review_enabled', False)
         plan_hash = hashlib.sha256(
             (
                 SYSTEM
                 + json.dumps(asdict(skill), sort_keys=True, ensure_ascii=False)
                 + self.settings.skill_context_policy
-                + "coverage-windows-contract-v3"
+                + "claim-recovery-v2" + str(agent.semantic_enabled)
+                + json.dumps({key: payload.get(key) for key in (
+                    "owner", "course", "sources", "question", "history", "mode"
+                )}, sort_keys=True, ensure_ascii=False)
                 + str(self.settings.answer_review_enabled)
+                + str(self.settings.comparison_evidence)
+                + COMPARISON_POLICY
+                + ("adjacent-evidence-groups-v1" if self.settings.evidence_groups else "")
                 + REVIEW_POLICY
                 + VISUAL_POLICY
                 + self.settings.deepseek_model
                 + self.settings.llm_profile
             ).encode()
-        ).hexdigest()[:12]
-        thread = "job-v3-" + job["id"] + "-" + job["fingerprint"][:10] + "-" + plan_hash
+        ).hexdigest()
+        thread = "job-v4-" + job["id"] + "-" + job["fingerprint"][:16] + "-" + plan_hash
         locks = self.settings.data / "locks"
         locks.mkdir(exist_ok=True)
         lock = FileLock(locks / (thread + ".lock"))
@@ -233,8 +250,9 @@ class Worker:
         try:
             with SqliteSaver.from_conn_string(str(self.settings.data / "graph.sqlite3")) as saver:
                 graph = agent.build(saver)
-                config = {"configurable": {"thread_id": thread}, "recursion_limit": 30}
+                config = {"configurable": {"thread_id": thread}, "recursion_limit": 48}
                 snapshot = graph.get_state(config)
+                lease.ensure()
                 if snapshot.values and snapshot.values.get("result") and not snapshot.next:
                     return (
                         attach_chapters(snapshot.values["result"], chapters, coverage)
@@ -254,7 +272,7 @@ class Worker:
                     "result": {},
                 }
                 if snapshot.values and snapshot.next:
-                    graph.update_state(config, {"rounds": 0})
+                    # Resume the persisted budget, including any spent repair attempts.
                     initial = None
                 result = graph.invoke(initial, config=config, durability="sync")
                 lease.ensure()
@@ -277,14 +295,29 @@ class Worker:
                 payload = json.loads(job["payload"])
                 if job["kind"] == "INGEST":
                     payload["sources"][0]["index_key"] = job["index_key"]
-                result = (
-                    self.ingest(payload, lease)
-                    if job["kind"] == "INGEST"
-                    else self.reason(payload, job, lease)
-                )
-                lease.ensure()
-                with span("control.complete", job_id=job["id"], job_kind=job["kind"]):
-                    self.control.post(f"jobs/{job['id']}/complete", lease.credentials() | {"result": result})
+
+                def publish(result):
+                    lease.ensure()
+                    with span("control.complete", job_id=job["id"], job_kind=job["kind"]):
+                        publication = lease.credentials() | {"result": result}
+                        if job["kind"] == "INGEST":
+                            self.control.complete_ingest(job["id"], publication, lease.ensure)
+                        else:
+                            self.control.post(f"jobs/{job['id']}/complete", publication)
+
+                if job["kind"] == "ASK" and self.settings.live_model_enabled:
+                    hit = self.answers.run(
+                        answer_key(payload, self.settings),
+                        payload,
+                        lease.ensure,
+                        lambda: self.reason(payload, job, lease),
+                        publish,
+                    )
+                    log.info("answer_reuse id=%s hit=%s", job["id"], hit)
+                elif job["kind"] == "INGEST":
+                    publish(self.ingest(payload, lease))
+                else:
+                    publish(self.reason(payload, job, lease))
                 log.info("job_completed id=%s kind=%s", job["id"], job["kind"])
                 TASKS.labels(job["kind"], "succeeded").inc()
                 if job["kind"] == "INGEST" and time.monotonic() - self.last_gc > 3600:
@@ -358,15 +391,21 @@ class Worker:
                     pass
 
     def loop(self, kinds):
+        delay = 1.5
         while not self.stop.is_set():
             try:
                 job = self.control.post("claim", {"worker": self.identity, "kinds": kinds})
                 if job:
                     self.execute(job)
+                    # Briefly anticipate a follow-up, then return to idle polling.
+                    if kinds == ["ASK"]:
+                        delay = 0.1
                     continue
             except Exception as error:  # noqa: BLE001 - process boundary logs failures and retries polling
+                delay = 1.5
                 log.warning("worker_poll_failed type=%s", type(error).__name__)
-            self.stop.wait(1.5)
+            self.stop.wait(delay)
+            delay = min(1.5, delay * 2)
 
 
 if __name__ == "__main__":
